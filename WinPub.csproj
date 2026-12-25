@@ -12,6 +12,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <DefaultItemExcludes>$(DefaultItemExcludes);tests/**;dist/**;.cache/**</DefaultItemExcludes>
+    <DefineConstants Condition="'$(UiTest)' == 'true'">$(DefineConstants);UITEST</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <!-- WPF leaves these two out of the implicit usings -->

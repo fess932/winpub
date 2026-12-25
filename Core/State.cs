@@ -46,7 +46,10 @@ public class State
         return state;
     }
 
-    /// <summary>Writes to a temporary file first, so a crash never leaves half a file.</summary>
+    /// <summary>Called when the file could not be written. The data stays in memory for the next save.</summary>
+    public event Action<Exception>? SaveFailed;
+
+    /// <summary>Writes to a temporary file first, so that neither a crash nor a power cut leaves half a file.</summary>
     public void Save()
     {
         lock (this)
@@ -54,9 +57,20 @@ public class State
             var copy = (State)MemberwiseClone();
             copy.Access = Protect(Access);
             copy.Refresh = Protect(Refresh);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(copy));
-            File.Move(path + ".tmp", path, true);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                using (var file = File.Create(path + ".tmp"))
+                {
+                    JsonSerializer.Serialize(file, copy);
+                    file.Flush(true);
+                }
+                File.Move(path + ".tmp", path, true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SaveFailed?.Invoke(e); // an antivirus may hold the file; that must not stop a film
+            }
         }
     }
 

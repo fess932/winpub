@@ -8,7 +8,11 @@ namespace WinPub;
 /// <summary>The device is not linked to an account any more: show the code again.</summary>
 public class AuthRequiredException() : Exception("Нужно заново привязать устройство");
 
-public class ApiException(string message) : Exception(message);
+public class ApiException(string message, int status = 0) : Exception(message)
+{
+    /// <summary>HTTP status, or 0 when there was no answer.</summary>
+    public int Status => status;
+}
 
 public record DeviceCode(string Code, string UserCode, string Url, int Interval, int ExpiresIn);
 
@@ -36,6 +40,7 @@ public class Api
 {
     // The public credentials of the open source Kodi add-on (quarckster/kodi.kino.pub).
     const string ClientId = "xbmc", ClientSecret = "cgg3gtifu46urtfp2zp1nqtba0k2ezxh";
+    const string NoAnswer = "kino.pub не отвечает. Проверь интернет.";
     static readonly TimeSpan CacheTime = TimeSpan.FromMinutes(5);
 
     readonly State state;
@@ -112,6 +117,10 @@ public class Api
             Logout();
             throw new AuthRequiredException();
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            throw new ApiException(NoAnswer);
+        }
         finally
         {
             refreshing.Release();
@@ -157,7 +166,7 @@ public class Api
             }
             catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
             {
-                if (attempt >= 3) throw new ApiException("kino.pub не отвечает. Проверь интернет.");
+                if (attempt >= 3) throw new ApiException(NoAnswer);
                 await Task.Delay(RetryDelay, ct);
                 continue;
             }
@@ -173,7 +182,7 @@ public class Api
                 await Task.Delay(RetryDelay, ct);
                 continue;
             }
-            if ((int)status >= 400) throw new ApiException($"kino.pub ответил ошибкой {(int)status}");
+            if ((int)status >= 400) throw new ApiException($"kino.pub ответил ошибкой {(int)status}", (int)status);
             return Parse(body) ?? throw new ApiException("kino.pub прислал непонятный ответ");
         }
     }
@@ -183,7 +192,13 @@ public class Api
     {
         var file = Path.Combine(cacheDir, Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(url))));
         if (File.Exists(file)) return await File.ReadAllBytesAsync(file, ct);
-        var bytes = await Gate.Run(false, () => http.GetByteArrayAsync(url, ct), ct);
+        // A stuck poster would hold up everything else, so it gets little time.
+        var bytes = await Gate.Run(false, async () =>
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(5));
+            return await http.GetByteArrayAsync(url, limit.Token);
+        }, ct);
         Directory.CreateDirectory(cacheDir);
         var temp = $"{file}.{Guid.NewGuid():N}";
         await File.WriteAllBytesAsync(temp, bytes, default);
@@ -213,7 +228,7 @@ public class Api
     static List<Card> Cards(JsonNode r) => [.. Array(r["items"]).Select(i => new Card(
         Int(i["id"]), Title(i),
         Int(i["new"]) is > 0 and var n ? $"Новых серий: {n}" : Join(" · ", Year(i), Quality(i)),
-        Str(i["posters"]?["medium"]) ?? Str(i["posters"]?["small"])))];
+        Str(At(i["posters"], "medium")) ?? Str(At(i["posters"], "small"))))];
 
     public async Task<Item> GetItem(int id, CancellationToken ct = default)
     {
@@ -225,7 +240,7 @@ public class Api
             ? seasons.SelectMany((s, n) => Array(s["episodes"]).Select((e, k) => (Season: Number(s, n), Number: Number(e, k), Node: e))).ToList()
             : [.. Array(i["videos"]).Select((v, k) => (Season: 0, Number: Number(v, k), Node: v))];
         var watching = new Dictionary<(int, int), JsonNode>();
-        if (nodes.Any(n => n.Node["watching"] == null))
+        if (nodes.Any(n => n.Node["watching"] is not JsonObject))
         {
             var w = (await Get($"watching?id={id}", ct))["item"];
             foreach (var (s, n) in Array(w?["seasons"]).Select((s, n) => (s, n)))
@@ -234,15 +249,15 @@ public class Api
         }
         var videos = nodes.Select(n =>
         {
-            var w = n.Node["watching"] ?? watching.GetValueOrDefault((n.Season, n.Number));
+            var w = (n.Node["watching"] as JsonObject) ?? watching.GetValueOrDefault((n.Season, n.Number));
             var local = positions.GetValueOrDefault(State.Key(id, n.Season, n.Number));
             return new Video(id, n.Season, n.Number, Title(n.Node), Int(n.Node["duration"]),
-                local?.Time ?? Int(w?["time"]), local?.Watched == true ? 1 : w == null ? -1 : Int(w["status"]), n.Node);
+                local?.Time ?? Int(w?["time"]), local != null ? (local.Watched ? 1 : 0) : w == null ? -1 : Int(w["status"]), n.Node);
         }).ToList();
-        var minutes = Int(i["duration"]?["average"]) / 60;
+        var minutes = Int(At(i["duration"], "average")) / 60;
         var info = Join(" · ", Year(i), Join(", ", [.. Array(i["countries"]).Select(Title)]), Join(", ", [.. Array(i["genres"]).Select(Title)]),
             minutes > 0 ? $"{minutes} мин" : "", Quality(i), Rating("Кинопоиск", i["kinopoisk_rating"]), Rating("IMDb", i["imdb_rating"]));
-        return new(id, Title(i), info, WebUtility.HtmlDecode(Str(i["plot"]) ?? ""), Str(i["posters"]?["big"]), seasons.Count > 0, videos);
+        return new(id, Title(i), info, WebUtility.HtmlDecode(Str(i["plot"]) ?? ""), Str(At(i["posters"], "big")), seasons.Count > 0, videos);
     }
 
     /// <summary>The stream to play: HLS4 of the widest file within the limit.</summary>
@@ -278,8 +293,19 @@ public class Api
         foreach (var (key, p) in state.Positions.ToList())
         {
             var target = $"id={p.Id}&video={p.Video}" + (p.Season > 0 ? $"&season={p.Season}" : "");
-            await Get($"watching/marktime?{target}&time={p.Time}");
-            if (p.Watched) await Get($"watching/toggle?{target}&status=1");
+            try
+            {
+                await Get($"watching/marktime?{target}&time={p.Time}");
+                if (p.Watched) await Get($"watching/toggle?{target}&status=1");
+            }
+            catch (ApiException e) when (e.Status >= 500)
+            {
+                continue;
+            }
+            catch (ApiException e) when (e.Status is >= 400 and not 429)
+            {
+                // the title is gone from the site: this position will never be accepted
+            }
             // The film may have moved on while the request was in flight.
             if (state.Positions.GetValueOrDefault(key) == p) state.Positions.Remove(key);
             state.Save();
@@ -313,6 +339,8 @@ public class Api
     }
 
     public static IEnumerable<JsonNode> Array(JsonNode? n) => n is JsonArray a ? a.OfType<JsonNode>() : [];
+
+    static JsonNode? At(JsonNode? n, string key) => n is JsonObject o ? o[key] : null;
 
     public static string? Str(JsonNode? n) => n is JsonValue ? n.ToString() : null;
 

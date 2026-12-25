@@ -18,11 +18,13 @@ public class Player(string mpv, string? logFile = null)
 {
     static readonly JsonSerializerOptions Json = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    const int SubtitleAdded = 1;
+    const int SubtitleAdded = 1, SubtitleChosen = 2;
 
     readonly SemaphoreSlim writing = new(1);
     NamedPipeClientStream? pipe;
     double lastTick;
+    bool subShown;
+    int? firstAudio;
 
     public int ProcessId { get; private set; }
     public double Time { get; private set; }
@@ -37,9 +39,10 @@ public class Player(string mpv, string? logFile = null)
     /// <summary>Raised about every 10 seconds of video, and after a seek.</summary>
     public event Action? Progress;
 
-    public async Task<PlayResult> Play(PlayRequest request)
+    public async Task<PlayResult> Play(PlayRequest request, CancellationToken stop = default)
     {
         (Time, Duration, Volume, Audio, Sub, lastTick) = (request.Start, 0, request.Volume, request.Audio, request.Sub, request.Start);
+        (subShown, firstAudio) = (false, null);
         var name = $"winpub-{Guid.NewGuid():N}";
         var address = OperatingSystem.IsWindows() ? $@"\\.\pipe\{name}" : $"/tmp/{name}";
         var info = new ProcessStartInfo(mpv) { UseShellExecute = false };
@@ -69,24 +72,24 @@ public class Player(string mpv, string? logFile = null)
             using var connection = new NamedPipeClientStream(".", OperatingSystem.IsWindows() ? name : address, PipeDirection.InOut, PipeOptions.Asynchronous);
             await Connect(connection, process);
             pipe = connection;
+            using var stopping = stop.Register(() => _ = Send("quit")); // runs at once if already cancelled
             string[] observed = ["time-pos", "duration", "volume", "aid", "sid"];
             for (var i = 0; i < observed.Length; i++) await Send("observe_property", i + 1, observed[i]);
 
-            using var reader = new StreamReader(connection, Encoding.UTF8, leaveOpen: true);
-            var ready = false;
+            var subsReady = false;
             var subs = new Queue<(string Url, string Lang)>(request.Subs);
-            while (await ReadLine(reader) is { } line)
+            await foreach (var line in ReadLines(connection))
             {
                 if (JsonNode.Parse(line) is not JsonObject message) continue;
                 if ((int?)message["request_id"] == SubtitleAdded) await AddSubtitle();
+                if ((int?)message["request_id"] == SubtitleChosen) subsReady = true;
                 switch ((string?)message["event"])
                 {
                     case "file-loaded":
-                        ready = true;
                         await AddSubtitle();
                         break;
                     case "property-change":
-                        OnProperty((string?)message["name"], message["data"] as JsonValue, ready);
+                        OnProperty((string?)message["name"], message["data"] as JsonValue, subsReady);
                         break;
                     case "end-file":
                         end = (string?)message["reason"] switch { "eof" => End.Finished, "error" => End.Failed, _ => End.Stopped };
@@ -100,17 +103,20 @@ public class Player(string mpv, string? logFile = null)
             async Task AddSubtitle()
             {
                 if (subs.TryDequeue(out var sub)) await Write(SubtitleAdded, "sub-add", sub.Url, "auto", sub.Lang, sub.Lang);
-                else if (request.Sub is { } chosen) await Send("set_property", "sid", chosen);
+                else if (request.Sub is { } chosen) await Write(SubtitleChosen, "set_property", "sid", chosen);
+                else subsReady = true;
             }
         }
         catch (Exception e) when (e is IOException or TimeoutException or JsonException)
         {
-            error = e.Message;
+            error ??= $"канал mpv: {e.Message} ({e.HResult:X})";
         }
         finally
         {
             pipe = null;
         }
+        // ffmpeg skips what it cannot download, so a lost connection looks like the end of the film.
+        if (end == End.Finished && Duration > 0 && !Video.Finished(Time, Duration)) (end, error) = (End.Failed, "поток оборвался");
         using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         try
         {
@@ -123,6 +129,28 @@ public class Player(string mpv, string? logFile = null)
         // No end-file event means that mpv crashed or was closed before it could say so.
         end ??= process.HasExited && process.ExitCode == 0 ? End.Stopped : End.Failed;
         return new(end.Value, Time, Duration, error);
+    }
+
+    /// <summary>On Windows mpv sometimes writes zero bytes. That is not the end of the pipe, but StreamReader thinks so.</summary>
+    static async IAsyncEnumerable<string> ReadLines(PipeStream pipe)
+    {
+        var chunk = new byte[16384];
+        var line = new MemoryStream();
+        while (true)
+        {
+            var count = await pipe.ReadAsync(chunk);
+            if (count == 0 && !(OperatingSystem.IsWindows() && pipe.IsConnected)) yield break;
+            for (var i = 0; i < count; i++)
+            {
+                if (chunk[i] != '\n')
+                {
+                    line.WriteByte(chunk[i]);
+                    continue;
+                }
+                yield return Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length);
+                line.SetLength(0);
+            }
+        }
     }
 
     static async Task Connect(NamedPipeClientStream connection, Process process)
@@ -147,13 +175,7 @@ public class Player(string mpv, string? logFile = null)
         }
     }
 
-    static async Task<string?> ReadLine(StreamReader reader)
-    {
-        try { return await reader.ReadLineAsync(); }
-        catch (IOException) { return null; } // mpv is gone
-    }
-
-    void OnProperty(string? name, JsonValue? data, bool ready)
+    void OnProperty(string? name, JsonValue? data, bool subsReady)
     {
         double? number = data?.GetValueKind() == JsonValueKind.Number ? data.GetValue<double>() : null;
         switch (name)
@@ -166,8 +188,13 @@ public class Player(string mpv, string? logFile = null)
                 break;
             case "duration" when number is { } duration: Duration = duration; break;
             case "volume" when number is { } volume: Volume = volume; break;
-            case "aid" when ready && number is { } audio: Audio = (int)audio; break;
-            case "sid" when ready: Sub = (int?)number; break;
+            // Only a changed track is a choice; the first number is what mpv picked itself.
+            case "aid" when number is { } audio:
+                firstAudio ??= (int)audio;
+                if (audio != firstAudio) Audio = (int)audio;
+                break;
+            // "Off" counts only after subtitles were on: an episode may simply lack the remembered ones.
+            case "sid" when subsReady && (number != null || subShown): (Sub, subShown) = ((int?)number, true); break;
         }
     }
 

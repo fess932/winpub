@@ -95,6 +95,9 @@ public partial class MainWindow : Window
     void Start()
     {
         gamepad.Start();
+#if UITEST
+        RunUiTest();
+#endif
         if (state.Refresh == null)
         {
             ShowActivation();
@@ -102,6 +105,7 @@ public partial class MainWindow : Window
         }
         ShowHome();
         Run(api.SendPositions);
+        Run(() => api.SetUpDevice());
         Run(() => Task.Run(CleanPosters));
     }
 
@@ -195,7 +199,13 @@ public partial class MainWindow : Window
             FocusPage();
             return;
         }
-        if (from.PredictFocus(direction) is not FrameworkElement to) return;
+        if (from.PredictFocus(direction) is not FrameworkElement to)
+        {
+            // Nothing left to focus, but there may be more text to read.
+            if (direction == FocusNavigationDirection.Down) ScrollOf(from)?.PageDown();
+            if (direction == FocusNavigationDirection.Up) ScrollOf(from)?.PageUp();
+            return;
+        }
         if (nav.IsAncestorOf(to) != inNav)
         {
             if (direction != FocusNavigationDirection.Left) return;
@@ -205,6 +215,12 @@ public partial class MainWindow : Window
         to.Focus();
         // Cards ask for a little air, so that the next row peeks out.
         to.BringIntoView(new Rect(0, -24, to.ActualWidth, to.ActualHeight + 48));
+    }
+
+    static ScrollViewer? ScrollOf(DependencyObject? element)
+    {
+        while (element is not (null or ScrollViewer)) element = VisualTreeHelper.GetParent(element);
+        return element as ScrollViewer;
     }
 
     static void Click(Button button)
@@ -231,14 +247,16 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    void OnPad(Pad pressed)
+    void OnPad(Pad pressed) => OnPad(pressed, false);
+
+    void OnPad(Pad pressed, bool test)
     {
         if (player != null)
         {
             ControlPlayer(pressed);
             return;
         }
-        if (!IsActive) return;
+        if (!IsActive && !test) return;
         if (pressed.HasFlag(Pad.Up)) Move(FocusNavigationDirection.Up);
         if (pressed.HasFlag(Pad.Down)) Move(FocusNavigationDirection.Down);
         if (pressed.HasFlag(Pad.Left)) Move(FocusNavigationDirection.Left);
@@ -300,9 +318,11 @@ public partial class MainWindow : Window
         catch (Exception e)
         {
             App.Log(e);
-            Toast(e is ApiException ? e.Message : $"Ошибка: {e.Message}");
+            Toast(Describe(e));
         }
     }
+
+    static string Describe(Exception e) => e is ApiException ? e.Message : $"Ошибка: {e.Message}";
 
     Brush Brush(string key) => (Brush)FindResource(key);
 

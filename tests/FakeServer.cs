@@ -84,6 +84,7 @@ class FakeServer : IDisposable
                 {"item":{"seasons":[{"number":1,"episodes":[{"number":1,"time":1000,"status":1},{"number":3,"time":100,"status":0}]},
                  {"number":2,"episodes":[{"number":1,"time":0,"status":-1}]}]}}
                 """),
+            _ when path.StartsWith("watching/marktime?id=404") => (404, "{}"),
             "items/404" => (404, "{}"),
             _ when path.StartsWith("items/fresh") => (200, $$$"""
                 {"items":[{"id":7,"title":"Кот &amp; пёс","year":"2024","quality":2160,"posters":{"medium":"p.jpg"}}],

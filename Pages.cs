@@ -23,10 +23,12 @@ public partial class MainWindow
         var code = new TextBlock { FontSize = 96, FontWeight = FontWeights.Bold, Foreground = Brush("Accent"), Text = "·····", HorizontalAlignment = HorizontalAlignment.Center };
         var where = new TextBlock { FontSize = 24, TextAlignment = TextAlignment.Center, Text = "Получаю код…" };
         var status = new TextBlock { Foreground = Brush("Muted"), TextAlignment = TextAlignment.Center, Margin = new(0, 24, 0, 0) };
+        var header = Header("Привяжи устройство");
+        header.TextAlignment = TextAlignment.Center;
         var page = new Page(new StackPanel
         {
             VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 720,
-            Children = { Header("Привяжи устройство"), where, code, status },
+            Children = { header, where, code, status },
         });
         Push(page);
         Run(async () =>
@@ -45,8 +47,10 @@ public partial class MainWindow
                         await Task.Delay(TimeSpan.FromSeconds(device.Interval), ct);
                         if (!await api.TryActivate(device, ct)) continue;
                         ShowHome();
-                        if (!await api.SetUpDevice())
-                            Toast("Не удалось включить 4K и HDR. Включи их для WinPub на сайте: Мои устройства → настройки.");
+                        Run(async () =>
+                        {
+                            if (!await api.SetUpDevice()) Toast("Не удалось включить 4K и HDR. Включи их для WinPub на сайте: Мои устройства → настройки.");
+                        });
                         return;
                     }
                 }
@@ -146,13 +150,14 @@ public partial class MainWindow
                 next = more && cards.Count > 0 ? next + 1 : 0;
                 if (grid.Children.Count == 0) grid.Children.Add(Message(empty));
             }
-            catch (ApiException e)
+            catch (Exception e) when (e is not AuthRequiredException && !ct.IsCancellationRequested)
             {
+                App.Log(e);
                 grid.Children.Remove(status);
                 var retry = new Button { Content = "Повторить", VerticalAlignment = VerticalAlignment.Top };
                 retry.Click += (_, _) => { grid.Children.Remove(retry); busy = false; LoadMore(); };
                 grid.Children.Add(retry);
-                Toast(e.Message);
+                Toast(Describe(e));
                 return; // still busy: only the button tries again
             }
             busy = false;
@@ -193,9 +198,11 @@ public partial class MainWindow
             var pixels = (int)(width * VisualTreeHelper.GetDpi(this).DpiScaleX);
             target.Background = await Task.Run(async () =>
             {
+                // Fetched first: an image belongs to the thread that creates it, and await may change threads.
+                var bytes = await api.GetImage(url, App.DataFile("posters"), ct);
                 var image = new BitmapImage();
                 image.BeginInit();
-                image.StreamSource = new MemoryStream(await api.GetImage(url, App.DataFile("posters"), ct));
+                image.StreamSource = new MemoryStream(bytes);
                 image.DecodePixelWidth = pixels;
                 image.CacheOption = BitmapCacheOption.OnLoad;
                 image.EndInit();
@@ -343,11 +350,12 @@ public partial class MainWindow
             {
                 FillItem(page, body, await api.GetItem(id, page.Closed.Token));
             }
-            catch (ApiException e)
+            catch (Exception e) when (e is not AuthRequiredException && !page.Closed.IsCancellationRequested)
             {
+                App.Log(e);
                 var retry = new Button { Content = "Повторить", HorizontalAlignment = HorizontalAlignment.Left };
                 retry.Click += (_, _) => { if (IsOpen(page)) Replace(ItemPage(id)); };
-                body.Content = new StackPanel { Margin = new(32), Children = { Message(e.Message), retry } };
+                body.Content = new StackPanel { Margin = new(32), Children = { Message(Describe(e)), retry } };
             }
             FocusPage();
         });

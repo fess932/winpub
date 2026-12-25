@@ -42,6 +42,7 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += (_, x) => { Log(x.Exception); x.SetObserved(); };
 
         var state = State.Load(DataFile("state.json"));
+        state.SaveFailed += e => Log(e.Message);
         var api = Environment.GetEnvironmentVariable("WINPUB_HOST") is { } host ? new Api(state, host) : new Api(state);
         var window = new MainWindow(state, api);
         DispatcherUnhandledException += (_, x) =>

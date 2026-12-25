@@ -125,16 +125,19 @@ var tests = new (string Name, Func<Task> Body)[]
         state.Positions[State.Key(5, 1, 3)] = new(5, 1, 3, 555, 1000, false);
         Equal(555, (await api.GetItem(5)).Next!.Resume);
         state.Positions[State.Key(5, 1, 3)] = new(5, 1, 3, 950, 1000, true);
-        Equal((2, 1), ((await api.GetItem(5)).Next!.Season, 1));
+        Equal(2, (await api.GetItem(5)).Next!.Season);
+        state.Positions[State.Key(5, 2, 1)] = new(5, 2, 1, 300, 1000, false);
+        Equal(300, (await api.GetItem(5)).Next!.Resume);
         await Throws<ApiException>(() => api.GetItem(404));
     }),
     ("positions stay saved until the server takes them", async () =>
     {
         using var server = new FakeServer { Broken = true };
         var (api, state) = server.Client(dir);
+        state.Positions["gone"] = new(404, 0, 1, 5, 1000, false);
         state.Positions["x"] = new(5, 1, 3, 950, 1000, true);
-        await Throws<ApiException>(api.SendPositions);
-        Equal(1, state.Positions.Count);
+        await api.SendPositions();
+        Equal(2, state.Positions.Count);
         server.Broken = false;
         await api.SendPositions();
         Equal(0, state.Positions.Count);
@@ -159,7 +162,39 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal((55.0, 2), (player.Volume, player.Sub));
     })),
     ("player: plays to the end", () => WithMpv(async player =>
-        Equal(End.Finished, (await player.Play(Test(1))).End))),
+        Equal(End.Finished, (await player.Play(Test(3))).End))),
+    ("player: a stream that breaks off is a failure, not the end", () => WithMpv(async player =>
+    {
+        // Ten segments are promised, one exists.
+        var list = Path.Combine(dir, "broken.m3u8");
+        var make = Process.Start(new ProcessStartInfo("mpv", ["--no-config", "--really-quiet", "av://lavfi:testsrc=duration=4:size=64x64:rate=10",
+            $"--o={Path.Combine(dir, "s0.ts")}", "--of=mpegts", "--ovc=mpeg2video"]))!;
+        await make.WaitForExitAsync();
+        File.WriteAllText(list, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n" + string.Concat(Enumerable.Range(0, 10).Select(i => $"#EXTINF:4,\ns{i}.ts\n")) + "#EXT-X-ENDLIST\n");
+        var result = await player.Play(Test(1) with { Url = list });
+        Equal((End.Failed, 40.0), (result.End, Math.Round(result.Duration)));
+    })),
+    ("player: cancelled before the start, it closes at once", () => WithMpv(async player =>
+        Equal(End.Stopped, (await player.Play(Test(60), new CancellationToken(true))).End))),
+    ("player: quitting early keeps the remembered subtitles", () => WithMpv(async player =>
+    {
+        var play = player.Play(Test(60) with { Sub = 5 });
+        await Until(() => player.Time > 0.1);
+        await player.Send("quit");
+        await play;
+        Equal(5, player.Sub);
+    })),
+    ("a locked state file does not throw", () =>
+    {
+        var path = Path.Combine(dir, "locked", "state.json");
+        var s = State.Load(path);
+        var errors = 0;
+        s.SaveFailed += _ => errors++;
+        Directory.CreateDirectory(path + ".tmp"); // the temporary file cannot be created
+        s.Save();
+        Equal(1, errors);
+        return Task.CompletedTask;
+    }),
     ("player: a bad link and a killed player are failures, not crashes", () => WithMpv(async player =>
     {
         Equal(End.Failed, (await player.Play(Test(1) with { Url = "/no/such/file" })).End);
