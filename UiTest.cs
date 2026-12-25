@@ -24,7 +24,7 @@ public partial class MainWindow
             {
                 var pad = Enum.Parse<Pad>(step.Replace("hold:", ""));
                 OnPad(pad, test: true);
-                if (step.StartsWith("hold:")) await Task.Delay(600);
+                if (step.StartsWith("hold:")) await Task.Delay(1200);
                 OnPadReleased(pad);
             }
             await Task.Delay(120);

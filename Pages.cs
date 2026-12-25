@@ -581,11 +581,24 @@ public partial class MainWindow
         body.Children.Add(Message("HDR идёт на экран напрямую, если в Windows включён режим HDR (Win + Alt + B). Если видео дёргается, поставь обычную картинку. Если на нём битые пиксели, попробуй процессор."));
         body.Children.Add(Message($"Видеокарта: {card}"));
         var logout = new Button { Content = "Выйти из аккаунта", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 24, 0, 0) };
-        logout.Click += (_, _) => { api.Logout(); ShowActivation(); };
+        var sure = false;
+        logout.Click += (_, _) =>
+        {
+            if (sure)
+            {
+                api.Logout();
+                ShowActivation();
+                return;
+            }
+            sure = true;
+            logout.Content = "Точно выйти? Придётся снова вводить код";
+        };
+        logout.LostKeyboardFocus += (_, _) =>
+        {
+            sure = false;
+            logout.Content = "Выйти из аккаунта";
+        };
         body.Children.Add(logout);
-        var exit = new Button { Content = "Закрыть WinPub", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 10, 0, 0) };
-        exit.Click += (_, _) => Close();
-        body.Children.Add(exit);
         body.Children.Add(new TextBlock { Text = $"Версия {App.Version.ToString(3)}", Foreground = Brush("Muted"), Margin = new(0, 14, 0, 0) });
         return new(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
 

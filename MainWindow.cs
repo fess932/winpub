@@ -89,6 +89,11 @@ public partial class MainWindow : Window
         gamepad.Pressed += OnPad;
         gamepad.Released += OnPadReleased;
         hold.Tick += (_, _) => AddHeld();
+        exit.Tick += (_, _) =>
+        {
+            exit.Stop();
+            Close();
+        };
         gamepad.Changed += ShowHint;
         SourceInitialized += (_, _) =>
         {
@@ -303,7 +308,12 @@ public partial class MainWindow : Window
             }
             else Click(button);
         }
-        if (pressed.HasFlag(Pad.B)) GoBack();
+        if (pressed.HasFlag(Pad.B))
+        {
+            // Only where there is nowhere further back, so a hurried way back cannot close the app.
+            if (pages.Count < 2) exit.Start();
+            GoBack();
+        }
         if (pressed.HasFlag(Pad.X))
         {
             if (IsSearching) EraseSearch();
@@ -313,11 +323,13 @@ public partial class MainWindow : Window
     }
 
     readonly DispatcherTimer hold = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    readonly DispatcherTimer exit = new() { Interval = TimeSpan.FromSeconds(1) };
     Button? held;
 
     void OnPadReleased(Pad released)
     {
         ReleasePlayer(released);
+        if (released.HasFlag(Pad.B)) exit.Stop();
         if (!released.HasFlag(Pad.A) || !hold.IsEnabled) return;
         hold.Stop();
         if (player == null && held == Keyboard.FocusedElement) Click(held!);
@@ -352,7 +364,7 @@ public partial class MainWindow : Window
     {
         var canMark = pages.TryPeek(out var page) && page.Mark != null;
         hint.Text = gamepad.Connected
-            ? "A  выбрать, удерживать: буду смотреть     B  назад     " + (canMark ? "X  просмотрено     " : "") + "Y  поиск     LB / RB  разделы"
+            ? "A  выбрать, удерживать: буду смотреть     B  назад" + (pages.Count < 2 ? ", удерживать: закрыть     " : "     ") + (canMark ? "X  просмотрено     " : "") + "Y  поиск     LB / RB  разделы"
             : "Стрелки  перемещение     Enter  выбрать     E  буду смотреть     Esc  назад     " + (canMark ? "W  просмотрено     " : "") + "F11  на весь экран";
     }
 
