@@ -10,6 +10,16 @@ public partial class App : Application
 
     static Mutex? single;
 
+    public static Version Version { get; } = typeof(App).Assembly.GetName().Version!;
+
+    /// <summary>Starts the updated program and closes this one.</summary>
+    public static void Restart()
+    {
+        single!.Dispose(); // else the new copy would see this one and quit
+        System.Diagnostics.Process.Start(Path.Combine(AppContext.BaseDirectory, "WinPub.exe"));
+        Current.Shutdown();
+    }
+
     public static string DataFile(string name) => Path.Combine(Data, name);
 
     public static void Log(object message)

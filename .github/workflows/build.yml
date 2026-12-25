@@ -1,0 +1,24 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: VERSION="${TAG#v}" ./build.sh
+      - run: cd dist && zip -qr WinPub.zip WinPub
+      # A tag such as v1.2.3 becomes a release; the app finds it and offers the update.
+      - if: github.ref_type == 'tag'
+        run: gh release create "$TAG" dist/WinPub.zip --title "WinPub ${TAG#v}" --generate-notes --verify-tag

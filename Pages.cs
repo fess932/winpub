@@ -464,6 +464,7 @@ public partial class MainWindow
         var exit = new Button { Content = "Закрыть WinPub", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 10, 0, 0) };
         exit.Click += (_, _) => Close();
         body.Children.Add(exit);
+        body.Children.Add(new TextBlock { Text = $"Версия {App.Version.ToString(3)}", Foreground = Brush("Muted"), Margin = new(0, 14, 0, 0) });
         return new(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
 
         void Choice<T>(string title, (string Title, T Value)[] options, T current, Action<T> set)
@@ -478,6 +479,61 @@ public partial class MainWindow
             body.Children.Add(new TextBlock { Text = title, Margin = new(0, 0, 0, 8) });
             body.Children.Add(row);
         }
+    }
+
+    // ---- update ----
+
+    readonly Updater updater = new();
+
+    async void CheckForUpdate()
+    {
+        try
+        {
+            await Task.Run(() => Updater.CleanUp(AppContext.BaseDirectory));
+            if (App.Version == new Version(0, 0, 0, 0) || await updater.Check(App.Version) is not { } release) return;
+            AddSection("Обновление", () => UpdatePage(release));
+            Toast($"Вышла версия {release.Version.ToString(3)}. Она в разделе «Обновление».");
+        }
+        catch (Exception e)
+        {
+            App.Log($"update: {e.Message}"); // the next start tries again
+        }
+    }
+
+    Page UpdatePage(Release release)
+    {
+        var status = Message($"Сейчас стоит {App.Version.ToString(3)}. Загрузка около 90 МБ, потом WinPub перезапустится сам.");
+        var update = new Button { Content = "Обновить", Tag = "on", HorizontalAlignment = HorizontalAlignment.Left, FontSize = 22, Padding = new(28, 12, 28, 12) };
+        var page = new Page(new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = new StackPanel
+            {
+                Margin = new(32), MaxWidth = 900, HorizontalAlignment = HorizontalAlignment.Left,
+                Children = { Header($"Версия {release.Version.ToString(3)}"), status, update, Message(release.Notes) },
+            },
+        });
+        var busy = false;
+        update.Click += (_, _) => Run(async () =>
+        {
+            if (busy) return;
+            busy = true;
+            try
+            {
+                await updater.Download(release, AppContext.BaseDirectory, p => status.Text = $"Загружаю: {p}%", page.Closed.Token);
+                page.Closed.Token.ThrowIfCancellationRequested();
+                if (player != null) throw new ApiException("Сначала закрой фильм.");
+                Updater.Install(AppContext.BaseDirectory);
+                App.Restart();
+            }
+            catch (Exception e) when (!page.Closed.IsCancellationRequested)
+            {
+                App.Log(e);
+                status.Text = e is UnauthorizedAccessException ? "Нет прав на запись в папку WinPub. Перенеси её, например, в Документы." : $"Не получилось обновить. {Describe(e)}";
+                busy = false;
+            }
+        });
+        return page;
     }
 
     // ---- small parts ----

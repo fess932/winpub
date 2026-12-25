@@ -10,6 +10,10 @@ mkdir -p .cache
 echo "$SHA  .cache/$MPV" | shasum -a 256 -c -
 
 rm -rf dist/WinPub
-"${DOTNET:-dotnet}" publish WinPub.csproj -c Release -r win-x64 --self-contained -p:PublishReadyToRun=true -p:DebugType=none -o dist/WinPub
+"${DOTNET:-dotnet}" publish WinPub.csproj -c Release -r win-x64 --self-contained -p:PublishReadyToRun=true -p:DebugType=none -p:Version="${VERSION:-0.0.0}" -o dist/WinPub
+# mpv is GPL: its licence travels with it, its source is at github.com/mpv-player/mpv, tag v0.42.0
+mkdir -p dist/WinPub/mpv
+[ -f .cache/LICENSE.GPL ] || curl -fL -o .cache/LICENSE.GPL https://raw.githubusercontent.com/mpv-player/mpv/v0.42.0/LICENSE.GPL
+cp .cache/LICENSE.GPL dist/WinPub/mpv/
 unzip -q ".cache/$MPV" mpv.exe vulkan-1.dll -d dist/WinPub/mpv
 echo "Готово: dist/WinPub/WinPub.exe"

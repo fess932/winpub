@@ -68,6 +68,40 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal(null, State.Load(path).Access);
         return Task.CompletedTask;
     }),
+    ("update: newer release only, checked download, files replaced", async () =>
+    {
+        using var server = new FakeServer();
+        var app = Directory.CreateDirectory(Path.Combine(dir, "app")).FullName;
+        File.WriteAllText(Path.Combine(app, "WinPub.exe"), "old");
+        File.WriteAllText(Path.Combine(app, "mine.txt"), "mine");
+        var updater = new Updater(server.Url + "/v1/release");
+        Equal(null, await updater.Check(new(1, 10, 0, 0)));
+        var release = (await updater.Check(new(1, 9, 0, 0)))!;
+        await Throws<ApiException>(() => updater.Download(release with { Sha256 = "00" }, app, _ => { }, default));
+        Equal("old", File.ReadAllText(Path.Combine(app, "WinPub.exe")));
+        await updater.Download(release, app, _ => { }, default);
+        Updater.Install(app);
+        Equal("new", File.ReadAllText(Path.Combine(app, "WinPub.exe")));
+        Equal("mpv", File.ReadAllText(Path.Combine(app, "mpv", "mpv.exe")));
+        Updater.CleanUp(app);
+        Equal(3, Directory.GetFiles(app, "*", SearchOption.AllDirectories).Length);
+    }),
+    ("update: a failed install puts the old files back", () =>
+    {
+        var app = Path.Combine(dir, "app2");
+        var next = Directory.CreateDirectory(Path.Combine(app, ".update", "WinPub")).FullName;
+        foreach (var name in new[] { "a", "b", "c" })
+        {
+            File.WriteAllText(Path.Combine(app, name), "old");
+            File.WriteAllText(Path.Combine(next, name), "new");
+        }
+        File.Delete(Path.Combine(app, "b"));
+        Directory.CreateDirectory(Path.Combine(app, "b")); // a file cannot go here
+        try { Updater.Install(app); throw new Exception("installed"); } catch (IOException) { }
+        Equal("old", File.ReadAllText(Path.Combine(app, "a")));
+        Equal("old", File.ReadAllText(Path.Combine(app, "c")));
+        return Task.CompletedTask;
+    }),
     ("activation waits for the code, then saves tokens", async () =>
     {
         using var server = new FakeServer();

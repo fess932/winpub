@@ -8,9 +8,11 @@ class FakeServer : IDisposable
     readonly HttpListener listener = new();
     readonly List<string> calls = [];
     readonly string url;
+    readonly byte[] zip = Zip();
     int polls;
     bool settings;
 
+    public string Url => url;
     public int Refreshes;
     public int RefreshStatus = 200;
     public bool Broken;
@@ -47,6 +49,11 @@ class FakeServer : IDisposable
             try { c = await listener.GetContextAsync(); }
             catch (Exception e) when (e is HttpListenerException or ObjectDisposedException) { return; }
             using var reader = new StreamReader(c.Request.InputStream);
+            if (c.Request.RawUrl == "/app.zip")
+            {
+                c.Response.Close(zip, false);
+                continue;
+            }
             var (status, body) = Answer(c.Request.RawUrl!, await reader.ReadToEndAsync(), c.Request.Headers["Authorization"]);
             c.Response.StatusCode = status;
             c.Response.Close(Encoding.UTF8.GetBytes(body), false);
@@ -76,6 +83,9 @@ class FakeServer : IDisposable
         return path switch
         {
             "device/info" => (200, $$$$"""{"device":{"id":9,"settings":{"supportHevc":{"value":{{{{on}}}}},"supportHdr":{"value":{{{{on}}}}},"support4k":{"value":"{{{{on}}}}"} } } }"""),
+            "release" => (200, $$$"""
+                {"tag_name":"v1.10.0","body":"notes","assets":[{"name":"WinPub.zip","browser_download_url":"{{{url}}}/app.zip","digest":"sha256:{{{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zip)).ToLower()}}}"}]}
+                """),
             "items/5" => (200, $$$"""
                 {"item":{"id":5,"title":"Сериал","year":2020,"plot":null,"duration":{"average":1000.5},"kinopoisk_rating":7.25,
                  "seasons":[{"number":1,"episodes":[
@@ -97,6 +107,18 @@ class FakeServer : IDisposable
             _ when path.StartsWith("watching/movies") => (200, """{"items":[{"id":2,"title":"m"}]}"""),
             _ => (200, """{"status":200}"""),
         };
+    }
+
+    static byte[] Zip()
+    {
+        var bytes = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(bytes, System.IO.Compression.ZipArchiveMode.Create))
+            foreach (var (name, text) in new[] { ("WinPub/WinPub.exe", "new"), ("WinPub/mpv/mpv.exe", "mpv") })
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                writer.Write(text);
+            }
+        return bytes.ToArray();
     }
 
     static string Tokens(int n) => $$$"""{"access_token":"access{{{n}}}","refresh_token":"refresh{{{n}}}","expires_in":3600}""";

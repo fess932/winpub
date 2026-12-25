@@ -88,7 +88,7 @@ public partial class MainWindow : Window
             DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref dark, sizeof(int));
             SetFullscreen(state.Fullscreen);
         };
-        Loaded += (_, _) => Start();
+        Loaded += (_, _) => { Start(); CheckForUpdate(); };
         Closing += OnClosing;
         ShowHint();
     }
