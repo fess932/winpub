@@ -14,6 +14,12 @@ class Page(FrameworkElement view)
 {
     public FrameworkElement View { get; } = view;
     public UIElement? Focused { get; set; }
+    /// <summary>What got the focus by itself, for want of anything better at the time.</summary>
+    public UIElement? Default { get; set; }
+    /// <summary>Flips "watched" for the control with this Uid. Null where there is nothing to mark.</summary>
+    public Action<string>? Mark { get; set; }
+    /// <summary>Called when the user comes back to this page from a deeper one.</summary>
+    public Action? Returned { get; set; }
     public CancellationTokenSource Closed { get; } = new();
 }
 
@@ -81,6 +87,7 @@ public partial class MainWindow : Window
 
         PreviewKeyDown += OnKey;
         gamepad.Pressed += OnPad;
+        gamepad.Released += ReleasePlayer;
         gamepad.Changed += ShowHint;
         SourceInitialized += (_, _) =>
         {
@@ -109,8 +116,8 @@ public partial class MainWindow : Window
         }
         ShowHome();
         Run(api.SendPositions);
-        Run(() => api.SetUpDevice());
-        Run(() => Task.Run(CleanPosters));
+        if (DateTime.UtcNow - state.DeviceChecked > TimeSpan.FromDays(7)) Run(() => api.SetUpDevice());
+        Run(() => Task.Run(api.CleanCache));
     }
 
     void ShowHome()
@@ -168,6 +175,7 @@ public partial class MainWindow : Window
         pages.Pop().Closed.Cancel();
         host.Content = pages.Peek().View;
         FocusPage();
+        pages.Peek().Returned?.Invoke();
     }
 
     bool IsOpen(Page page) => pages.TryPeek(out var top) && top == page;
@@ -177,17 +185,19 @@ public partial class MainWindow : Window
     /// <summary>Once the page is laid out, focuses what was focused on it before, else its first control.</summary>
     void FocusPage() => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
     {
+        ShowHint();
         if (!pages.TryPeek(out var page)) return;
         if (page.Focused is { IsVisible: true } last && last.Focus()) return;
         // Cards are the point of a list; the tabs above them are one press away.
         var first = Find<Button>(page.View).FirstOrDefault(b => b.DataContext is Card) ?? Find<Button>(page.View).FirstOrDefault(b => b.IsVisible && b.IsEnabled);
         first?.Focus();
+        page.Default = first;
     });
 
     /// <summary>Focuses a page whose content has just arrived, unless the user went elsewhere meanwhile.</summary>
     void FocusArrived(Page page)
     {
-        if (IsOpen(page) && (Keyboard.FocusedElement is not UIElement now || now == this || now == section)) FocusPage();
+        if (IsOpen(page) && (Keyboard.FocusedElement is not UIElement now || now == this || now == section || now == page.Default && page.Default is Button { DataContext: not Card })) FocusPage();
     }
 
     void Move(FocusNavigationDirection direction)
@@ -245,6 +255,7 @@ public partial class MainWindow : Window
             case Key.Right when text == null || text.CaretIndex == text.Text.Length: Move(FocusNavigationDirection.Right); break;
             case Key.Escape or Key.BrowserBack: GoBack(); break;
             case Key.Back when text == null && !IsSearching: GoBack(); break;
+            case Key.W when text == null && !IsSearching: MarkWatched(); break;
             case Key.F11: SetFullscreen(!state.Fullscreen); break;
             default: return;
         }
@@ -269,7 +280,11 @@ public partial class MainWindow : Window
         if (pressed.HasFlag(Pad.RB)) StepSection(1);
         if (pressed.HasFlag(Pad.A) && Keyboard.FocusedElement is Button button) Click(button);
         if (pressed.HasFlag(Pad.B)) GoBack();
-        if (pressed.HasFlag(Pad.X) && IsSearching) EraseSearch();
+        if (pressed.HasFlag(Pad.X))
+        {
+            if (IsSearching) EraseSearch();
+            else MarkWatched();
+        }
         if (pressed.HasFlag(Pad.Y) && side.IsVisible && !IsSearching) Click((Button)nav.Children[0]);
     }
 
@@ -280,9 +295,18 @@ public partial class MainWindow : Window
         if (i >= 0 && i < nav.Children.Count) Click((Button)nav.Children[i]);
     }
 
-    void ShowHint() => hint.Text = gamepad.Connected
-        ? "A  выбрать     B  назад     Y  поиск     LB / RB  разделы"
-        : "Стрелки  перемещение     Enter  выбрать     Esc  назад     F11  на весь экран";
+    void MarkWatched()
+    {
+        if (Keyboard.FocusedElement is Button { Uid: not "" } button && pages.TryPeek(out var page)) page.Mark?.Invoke(button.Uid);
+    }
+
+    void ShowHint()
+    {
+        var canMark = pages.TryPeek(out var page) && page.Mark != null;
+        hint.Text = gamepad.Connected
+            ? "A  выбрать     B  назад     " + (canMark ? "X  просмотрено     " : "") + "Y  поиск     LB / RB  разделы"
+            : "Стрелки  перемещение     Enter  выбрать     Esc  назад     " + (canMark ? "W  просмотрено     " : "") + "F11  на весь экран";
+    }
 
     void SetFullscreen(bool on)
     {

@@ -77,12 +77,20 @@ public partial class MainWindow
     {
         var body = new DockPanel();
         var page = new Page(body);
-        Run(async () =>
+        (string, string)[] Folders(System.Text.Json.Nodes.JsonNode answer) =>
+            [.. Api.Array(answer["items"]).Select(f => (Api.Str(f["title"]) ?? "", $"bookmarks/{Api.Int(f["id"])}"))];
+        void Show((string, string)[] folders)
         {
-            var folders = Api.Array((await api.Get("bookmarks", page.Closed.Token))["items"])
-                .Select(f => (Api.Str(f["title"]) ?? "", $"bookmarks/{Api.Int(f["id"])}")).ToArray();
+            body.Children.Clear();
             if (folders.Length == 0) body.Children.Add(Message("Папок с закладками пока нет. Их можно создать на сайте."));
             else FillTabs(page, body, folders);
+        }
+        Run(async () =>
+        {
+            var stored = await api.GetStored("bookmarks") is { } s ? Folders(s.Data) : null;
+            if (stored != null) Show(stored);
+            var fresh = Folders(await api.Get("bookmarks", page.Closed.Token, store: true));
+            if (stored == null || !fresh.SequenceEqual(stored)) Show(fresh);
         });
         return page;
     }
@@ -112,7 +120,7 @@ public partial class MainWindow
                 shown?.Cancel();
                 shown = CancellationTokenSource.CreateLinkedTokenSource(page.Closed.Token);
                 var ct = shown.Token;
-                content.Content = CardGrid(page, n => api.GetCards(path, n, ct), ct);
+                content.Content = CardGrid(page, (n, stored) => api.GetCards(path, n, stored, ct), ct);
             };
             bar.Children.Add(tab);
         }
@@ -123,46 +131,90 @@ public partial class MainWindow
     {
         var body = new DockPanel();
         var page = new Page(body);
-        body.Children.Add(CardGrid(page, async _ => (await api.GetWatching(page.Closed.Token), false), page.Closed.Token,
-            "Здесь появятся начатые фильмы и сериалы."));
+        body.Children.Add(CardGrid(page, (_, stored) => api.GetWatching(stored, page.Closed.Token), page.Closed.Token,
+            "Здесь появятся начатые фильмы и сериалы.", reload: true));
         return page;
     }
 
-    /// <summary>Posters that load page after page while the user scrolls.</summary>
+    /// <summary>
+    /// Posters that load page after page while the user scrolls. The stored first page shows at once and is
+    /// then checked against the site; deeper pages come from disk as long as the first one has not changed.
+    /// </summary>
     // shortcut: cards are not virtualized, fine for hundreds; add a virtualizing panel if thousands get slow
-    ScrollViewer CardGrid(Page page, Func<int, Task<(List<Card> Cards, bool More)>> load, CancellationToken ct, string empty = "Здесь пусто.")
+    ScrollViewer CardGrid(Page page, Func<int, bool, Task<CardPage?>> load, CancellationToken ct, string empty = "Здесь пусто.", bool reload = false)
     {
         var grid = new WrapPanel { Margin = new(32, 24, 14, 24) };
         var scroll = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var (next, busy) = (1, false);
+        var (next, busy, unchanged) = (1, false, false);
+
+        void Show(CardPage cards, bool replace)
+        {
+            var had = grid.Children.OfType<Button>().ToDictionary(b => b.Uid);
+            var focus = replace && Keyboard.FocusedElement is Button b && grid.IsAncestorOf(b) ? b.Uid : null;
+            if (replace) grid.Children.Clear();
+            foreach (var card in cards.Cards.DistinctBy(c => c.Id))
+            {
+                var old = had.GetValueOrDefault($"card{card.Id}");
+                if (old != null && !replace) continue; // the list moved between two pages
+                grid.Children.Add(old?.DataContext is Card same && same == card ? old : CardButton(card, ct));
+            }
+            next = cards.More && cards.Cards.Count > 0 ? next + 1 : 0;
+            if (grid.Children.Count == 0) grid.Children.Add(Message(empty));
+            if (focus != null) FocusAgain(page, focus);
+            else FocusArrived(page);
+        }
+
         void LoadMore() => Run(async () =>
         {
             if (busy || next == 0) return;
             busy = true;
+            var stored = await load(next, true);
+            ct.ThrowIfCancellationRequested();
+            if (stored != null && next > 1 && unchanged)
+            {
+                Show(stored, false);
+                busy = false;
+                return;
+            }
+            var preview = next == 1 ? stored : null;
             var status = new TextBlock { Text = "Загружаю…", Foreground = Brush("Muted"), Margin = new(4) };
-            grid.Children.Add(status);
+            if (preview != null) Show(preview, true);
+            else grid.Children.Add(status);
             try
             {
-                var (cards, more) = await load(next);
+                var fresh = (await load(preview != null ? 1 : next, false))!;
                 ct.ThrowIfCancellationRequested();
                 grid.Children.Remove(status);
-                foreach (var card in cards) grid.Children.Add(CardButton(card, ct));
-                next = more && cards.Count > 0 ? next + 1 : 0;
-                if (grid.Children.Count == 0) grid.Children.Add(Message(empty));
+                if (preview == null) Show(fresh, false);
+                else if (fresh.Cards.SequenceEqual(preview.Cards)) unchanged = true;
+                else
+                {
+                    next = 1;
+                    Show(fresh, true);
+                }
             }
             catch (Exception e) when (e is not AuthRequiredException && !ct.IsCancellationRequested)
             {
                 App.Log(e);
                 grid.Children.Remove(status);
-                var retry = new Button { Content = "Повторить", VerticalAlignment = VerticalAlignment.Top };
-                retry.Click += (_, _) => { grid.Children.Remove(retry); busy = false; LoadMore(); };
-                grid.Children.Add(retry);
                 Toast(Describe(e));
-                return; // still busy: only the button tries again
+                if (preview == null)
+                {
+                    var retry = new Button { Content = "Повторить", Uid = "retry", VerticalAlignment = VerticalAlignment.Top };
+                    retry.Click += (_, _) => { grid.Children.Remove(retry); busy = false; LoadMore(); };
+                    grid.Children.Add(retry);
+                    return; // still busy: only the button tries again
+                }
+                unchanged = true; // no connection: what is stored is all there is
             }
             busy = false;
-            FocusArrived(page);
         });
+        if (reload) page.Returned = () =>
+        {
+            if (busy) return;
+            next = 1;
+            LoadMore();
+        };
         scroll.ScrollChanged += (_, _) =>
         {
             if (scroll.VerticalOffset + scroll.ViewportHeight * 2 > scroll.ExtentHeight) LoadMore();
@@ -170,11 +222,23 @@ public partial class MainWindow
         return scroll;
     }
 
+    /// <summary>After a page was rebuilt, focuses the control that had the focus before.</summary>
+    void FocusAgain(Page page, string uid) => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+    {
+        if (!IsOpen(page)) return;
+        if (Find<Button>(page.View).FirstOrDefault(b => b.Uid == uid) is { } same)
+        {
+            same.Focus();
+            same.BringIntoView();
+        }
+        else FocusPage();
+    });
+
     Button CardButton(Card card, CancellationToken ct)
     {
         var button = new Button
         {
-            Style = (Style)FindResource("Card"), DataContext = card, Background = Brushes.Transparent,
+            Style = (Style)FindResource("Card"), DataContext = card, Uid = $"card{card.Id}", Background = Brushes.Transparent,
             Content = new StackPanel
             {
                 Children =
@@ -199,7 +263,7 @@ public partial class MainWindow
             target.Background = await Task.Run(async () =>
             {
                 // Fetched first: an image belongs to the thread that creates it, and await may change threads.
-                var bytes = await api.GetImage(url, App.DataFile("posters"), ct);
+                var bytes = await api.GetImage(url, ct);
                 var image = new BitmapImage();
                 image.BeginInit();
                 image.StreamSource = new MemoryStream(bytes);
@@ -219,13 +283,6 @@ public partial class MainWindow
         {
             App.Log($"{url}: {e.Message}"); // a card without a poster still works
         }
-    }
-
-    static void CleanPosters()
-    {
-        var folder = new DirectoryInfo(App.DataFile("posters"));
-        if (!folder.Exists) return;
-        foreach (var file in folder.EnumerateFiles().Where(f => f.CreationTimeUtc < DateTime.UtcNow.AddDays(-30))) file.Delete();
     }
 
     // ---- search ----
@@ -253,7 +310,7 @@ public partial class MainWindow
             Run(async () =>
             {
                 await Task.Delay(400, ct); // the user is still typing
-                results.Content = CardGrid(page, n => api.GetCards($"items/search?q={Api.Q(query)}", n, ct), ct, "Ничего не нашлось.");
+                results.Content = CardGrid(page, (n, stored) => api.GetCards($"items/search?q={Api.Q(query)}", n, stored, ct), ct, "Ничего не нашлось.");
             });
         }
         box.TextChanged += (_, _) => Search();
@@ -340,15 +397,29 @@ public partial class MainWindow
 
     // ---- film or serial ----
 
-    Page ItemPage(int id)
+    /// <summary>Shows what is known at once, then brings it up to date.</summary>
+    Page ItemPage(int id, Item? known = null)
     {
         var body = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = Message("Загружаю…") };
         var page = new Page(body);
         Run(async () =>
         {
+            var shown = known ?? await api.GetStoredItem(id);
+            var update = Update(shown);
+            page.Mark = uid => Run(() => Mark(uid, update));
+            if (shown != null)
+            {
+                FillItem(page, body, shown, update);
+                FocusPage();
+            }
             try
             {
-                FillItem(page, body, await api.GetItem(id, page.Closed.Token));
+                var fresh = await update;
+                if (shown != null && fresh.Same(shown)) return;
+                var focused = shown != null && Keyboard.FocusedElement is Button b && body.IsAncestorOf(b) ? b.Uid : null;
+                FillItem(page, body, fresh, update, ChosenSeason(body));
+                if (focused != null) FocusAgain(page, focused);
+                else FocusPage();
             }
             catch (Exception e) when (e is not AuthRequiredException && !page.Closed.IsCancellationRequested)
             {
@@ -356,13 +427,47 @@ public partial class MainWindow
                 var retry = new Button { Content = "Повторить", HorizontalAlignment = HorizontalAlignment.Left };
                 retry.Click += (_, _) => { if (IsOpen(page)) Replace(ItemPage(id)); };
                 body.Content = new StackPanel { Margin = new(32), Children = { Message(Describe(e)), retry } };
+                FocusPage();
             }
-            FocusPage();
         });
         return page;
+
+        async Task Mark(string uid, Task<Item> update)
+        {
+            var item = await update;
+            var index = uid == "play" && item.Next is { } next ? item.Videos.IndexOf(next)
+                : item.Videos.FindIndex(v => uid == $"episode{v.Season}-{v.Number}");
+            if (index < 0) return;
+            var video = item.Videos[index];
+            var watched = video.Status != 1;
+            item.Videos[index] = video = video with { Status = watched ? 1 : 0, Time = watched ? video.Duration : 0 };
+            // Goes the same way as a position, so it also survives a lost connection.
+            state.Positions[State.Key(id, video.Season, video.Number)] =
+                new(id, video.Season, video.Number, video.Time, video.Duration, watched, Saved: DateTime.UtcNow);
+            state.Save();
+            SendPositions();
+            FillItem(page, body, item, update, ChosenSeason(body));
+            FocusAgain(page, uid);
+        }
+
+        // Without a connection the stored item stays.
+        async Task<Item> Update(Item? shown)
+        {
+            try
+            {
+                return await api.GetItem(id, page.Closed.Token);
+            }
+            catch (ApiException e) when (shown != null)
+            {
+                App.Log(e.Message);
+                return shown;
+            }
+        }
     }
 
-    void FillItem(Page page, ScrollViewer body, Item item)
+    static string? ChosenSeason(ScrollViewer body) => Find<Button>(body).FirstOrDefault(b => b.Uid.StartsWith("season") && b.Tag != null)?.Uid;
+
+    void FillItem(Page page, ScrollViewer body, Item item, Task<Item> update, string? season = null)
     {
         var poster = new ContentControl
         {
@@ -384,13 +489,13 @@ public partial class MainWindow
             var actions = new WrapPanel();
             var resume = next.Resume > 0;
             var label = item.Videos.Count > 1 ? $"{(resume ? "Продолжить" : "Смотреть")} {EpisodeName(next)}" : resume ? "Продолжить" : "Смотреть";
-            var play = new Button { Content = resume ? $"{label} с {Clock(next.Resume)}" : label, Tag = "on", FontSize = 22, Padding = new(28, 12, 28, 12) };
-            play.Click += (_, _) => Run(() => Watch(item, next, next.Resume));
+            var play = new Button { Content = resume ? $"{label} с {Clock(next.Resume)}" : label, Uid = "play", Tag = "on", FontSize = 22, Padding = new(28, 12, 28, 12) };
+            play.Click += (_, _) => Run(() => Watch(update, next));
             actions.Children.Add(play);
             if (resume)
             {
-                var restart = new Button { Content = "С начала", FontSize = 22, Padding = new(28, 12, 28, 12) };
-                restart.Click += (_, _) => Run(() => Watch(item, next, 0));
+                var restart = new Button { Content = "С начала", Uid = "restart", FontSize = 22, Padding = new(28, 12, 28, 12) };
+                restart.Click += (_, _) => Run(() => Watch(update, next, restart: true));
                 actions.Children.Add(restart);
             }
             details.Children.Add(actions);
@@ -400,36 +505,40 @@ public partial class MainWindow
             details.Children.Add(Message("Видео ещё не загружено."));
         }
         details.Children.Add(new TextBlock { Text = item.Plot, LineHeight = 27, Margin = new(0, 14, 0, 24) });
-        if (item.Videos.Count > 1) AddEpisodes(details, item);
+        if (item.Videos.Count > 1) AddEpisodes(details, item, update, season);
 
         var layout = new DockPanel { Margin = new(32, 32, 32, 24) };
         DockPanel.SetDock(poster, Dock.Left);
         layout.Children.Add(poster);
         layout.Children.Add(details);
+        var offset = body.VerticalOffset;
         body.Content = layout;
+        body.UpdateLayout();
+        body.ScrollToVerticalOffset(offset);
     }
 
-    void AddEpisodes(StackPanel details, Item item)
+    void AddEpisodes(StackPanel details, Item item, Task<Item> update, string? chosen)
     {
         var seasons = new WrapPanel();
         var episodes = new StackPanel { Margin = new(0, 8, 0, 0) };
+        chosen ??= $"season{item.Next?.Season}";
         foreach (var season in item.Videos.GroupBy(v => v.Season))
         {
-            var button = new Button { Content = $"Сезон {season.Key}" };
+            var button = new Button { Content = $"Сезон {season.Key}", Uid = $"season{season.Key}" };
             button.Click += (_, _) =>
             {
                 Choose(seasons, button);
                 episodes.Children.Clear();
-                foreach (var video in season) episodes.Children.Add(EpisodeButton(item, video));
+                foreach (var video in season) episodes.Children.Add(EpisodeButton(video, update));
             };
             seasons.Children.Add(button);
-            if (season.Key == item.Next?.Season) Click(button);
+            if (button.Uid == chosen) Click(button);
         }
         if (item.IsSerial) details.Children.Add(seasons);
         details.Children.Add(episodes);
     }
 
-    Button EpisodeButton(Item item, Video video)
+    Button EpisodeButton(Video video, Task<Item> update)
     {
         var state = video.Status == 1 ? "✓ просмотрено" : video.Resume > 0 ? $"{Clock(video.Resume)} из {Clock(video.Duration)}" : Clock(video.Duration);
         var title = new TextBlock { Text = $"{video.Number}.  {(video.Title == "" ? "Серия " + video.Number : video.Title)}", TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -437,10 +546,11 @@ public partial class MainWindow
         DockPanel.SetDock(right, Dock.Right);
         var button = new Button
         {
+            Uid = $"episode{video.Season}-{video.Number}",
             Content = new DockPanel { Children = { right, title } }, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new(0, 0, 0, 6),
         };
         System.Windows.Automation.AutomationProperties.SetName(button, $"{title.Text}, {state}");
-        button.Click += (_, _) => Run(() => Watch(item, video, video.Resume));
+        button.Click += (_, _) => Run(() => Watch(update, video));
         return button;
     }
 

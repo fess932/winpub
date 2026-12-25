@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace WinPub;
 
@@ -93,6 +94,13 @@ public class Updater(string latest = "https://api.github.com/repos/fess932/winpu
         {
             if (Directory.Exists(Path.Combine(app, ".update"))) Directory.Delete(Path.Combine(app, ".update"), true);
             foreach (var file in Directory.GetFiles(app, "*" + Old, SearchOption.AllDirectories)) File.Delete(file);
+            // Up to 1.0.1 the app was 240 files; now it is one, and this list names the ones to remove.
+            var list = Path.Combine(app, "WinPub.deps.json");
+            if (!File.Exists(list)) return;
+            foreach (Match name in Regex.Matches(File.ReadAllText(list), @"([^""/]+\.(dll|exe))"""))
+                if (name.Groups[1].Value != "WinPub.exe") File.Delete(Path.Combine(app, name.Groups[1].Value));
+            File.Delete(Path.Combine(app, "WinPub.runtimeconfig.json"));
+            File.Delete(list);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

@@ -23,7 +23,7 @@ partial class Gamepad
     int slot = -1;
 
     public bool Connected => slot >= 0;
-    public event Action<Pad>? Pressed;
+    public event Action<Pad>? Pressed, Released;
     public event Action? Changed;
 
     public void Start()
@@ -52,6 +52,7 @@ partial class Gamepad
         }
         var pressed = repeat.Update(PadRepeat.Read(state.Buttons, state.LeftTrigger, state.RightTrigger, state.LeftX, state.LeftY), Environment.TickCount64);
         if (pressed != Pad.None) Pressed?.Invoke(pressed);
+        if (repeat.Released != Pad.None) Released?.Invoke(repeat.Released);
     }
 
     [LibraryImport("xinput1_4.dll")]

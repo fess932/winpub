@@ -48,6 +48,7 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal(Pad.Down, r.Update(Pad.Down | Pad.A, 401));
         Equal(Pad.None, r.Update(Pad.Down | Pad.A, 450));
         Equal(Pad.None, r.Update(Pad.None, 460));
+        Equal(Pad.Down | Pad.A, r.Released);
         Equal(Pad.A, r.Update(Pad.A, 470));
         Equal(Pad.Left | Pad.LT, PadRepeat.Read(0, 255, 0, short.MinValue, 20000));
         Equal(Pad.None, PadRepeat.Read(0, 10, 10, 5000, -5000));
@@ -102,6 +103,15 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal("old", File.ReadAllText(Path.Combine(app, "c")));
         return Task.CompletedTask;
     }),
+    ("update: files of the old many-file version go away, others stay", () =>
+    {
+        var app = Directory.CreateDirectory(Path.Combine(dir, "app3")).FullName;
+        foreach (var name in new[] { "WinPub.exe", "WinPub.dll", "System.Core.dll", "WinPub.runtimeconfig.json", "mine.dll" }) File.WriteAllText(Path.Combine(app, name), "");
+        File.WriteAllText(Path.Combine(app, "WinPub.deps.json"), """{"WinPub.dll":{},"lib/net10.0/System.Core.dll":{}}""");
+        Updater.CleanUp(app);
+        Equal("WinPub.exe,mine.dll", string.Join(",", Directory.GetFiles(app).Select(Path.GetFileName).Order(StringComparer.Ordinal)));
+        return Task.CompletedTask;
+    }),
     ("activation waits for the code, then saves tokens", async () =>
     {
         using var server = new FakeServer();
@@ -132,17 +142,103 @@ var tests = new (string Name, Func<Task> Body)[]
         await Throws<AuthRequiredException>(() => api.Get("ok"));
         Equal(null, state.Refresh);
     }),
-    ("lists: pages, mixed types, cache", async () =>
+    ("lists: pages, mixed types, stored copy", async () =>
+    {
+        using var server = new FakeServer();
+        var (api, state) = server.Client(dir);
+        const string path = "items/fresh?type=movie";
+        Equal(null, await api.GetCards(path, 1, true, default));
+        var page = (await api.GetCards(path, 1, false, default))!;
+        Equal(new Card(7, "Кот & пёс", "2024 · 4K", "p.jpg"), page.Cards.Single());
+        Equal(true, page.More);
+        Equal(false, (await api.GetCards(path, 2, false, default))!.More);
+        var stored = (await new Api(state, "http://localhost:1").GetCards(path, 1, true, default))!; // survives a restart
+        Equal(page.Cards.Single(), stored.Cards.Single());
+        Equal(2, (await api.GetWatching(false, default))!.Cards.Count);
+        async Task<string> Order(bool stored) => string.Join(",", (await api.GetWatching(stored, default))!.Cards.Select(c => c.Id));
+        Equal("2,1", await Order(false));
+        state.Positions["x"] = new(1, 1, 1, 5, 9, false, true, DateTime.UtcNow);
+        Equal("1,2", await Order(true));
+        api.Logout();
+        Equal(null, await api.GetCards(path, 1, true, default));
+    }),
+    ("posters are downloaded once, whatever the domain", async () =>
     {
         using var server = new FakeServer();
         var (api, _) = server.Client(dir);
-        var (cards, more) = await api.GetCards("items/fresh?type=movie", 1, default);
-        Equal(new Card(7, "Кот & пёс", "2024 · 4K", "p.jpg"), cards.Single());
-        Equal(true, more);
-        await api.GetCards("items/fresh?type=movie", 1, default);
-        Equal(1, server.Calls("items/fresh"));
-        Equal(false, (await api.GetCards("items/fresh?type=movie", 2, default)).More);
-        Equal(2, (await api.GetWatching(default)).Count);
+        var first = await api.GetImage(server.Url + "/v1/poster.jpg", default);
+        var again = await api.GetImage("http://other.localhost:1/v1/poster.jpg?x=1", default);
+        Equal(true, first.SequenceEqual(again));
+        Equal(1, server.Calls("poster.jpg"));
+    }),
+    ("the cache keeps everything for 30 days", () =>
+    {
+        var folder = Path.Combine(dir, "cache");
+        var cache = new DiskCache(folder);
+        cache.Write("a", [1]);
+        var file = new DirectoryInfo(folder).GetFiles().Single();
+        file.LastWriteTimeUtc = DateTime.UtcNow.AddDays(-29);
+        cache.DeleteOld();
+        Equal(1, cache.Read("a")!.Value.Data.Length);
+        file.LastWriteTimeUtc = DateTime.UtcNow.AddDays(-31);
+        Equal(true, cache.Read("a") == null);
+        cache.DeleteOld();
+        Equal(false, file.Exists && File.Exists(file.FullName));
+        return Task.CompletedTask;
+    }),
+    ("a known serial is loaded again only when an episode comes out", async () =>
+    {
+        using var server = new FakeServer();
+        var (api, _) = server.Client(dir);
+        Equal(null, await api.GetStoredItem(5));
+        var item = await api.GetItem(5);
+        Equal(true, (await api.GetStoredItem(5))!.Same(item));
+        server.Time = 400;
+        var later = await api.GetItem(5);
+        Equal((400, false), (later.Next!.Resume, later.Same(item)));
+        Equal(400, (await api.GetStoredItem(5))!.Next!.Resume);
+        Equal(1, server.Calls("items/5"));
+        server.NewEpisode = true;
+        Equal(4, (await api.GetItem(5)).Videos.Count);
+        Equal(2, server.Calls("items/5"));
+        await api.GetItem(5);
+        Equal(2, server.Calls("items/5"));
+    }),
+    ("a sent position stays here, but the site's newer one wins", async () =>
+    {
+        using var server = new FakeServer();
+        var (api, state) = server.Client(dir);
+        await api.GetItem(5);
+        state.Positions[State.Key(5, 1, 3)] = new(5, 1, 3, 555, 1000, false, Saved: DateTime.UtcNow.AddSeconds(1));
+        await api.SendPositions();
+        Equal((1, 0), (state.Positions.Count, Unsent(state)));
+        Equal(555, (await api.GetStoredItem(5))!.Next!.Resume);
+        server.Time = 700;
+        Equal(700, (await api.GetItem(5)).Next!.Resume);
+    }),
+    ("marking and unmarking reach a site that only knows flipping", async () =>
+    {
+        using var server = new FakeServer();
+        var (api, state) = server.Client(dir);
+        state.Positions["x"] = new(5, 1, 1, 1000, 1000, true);
+        await api.SendPositions();
+        Equal(1, server.Watched);
+        state.Positions["x"] = new(5, 1, 1, 0, 1000, false);
+        await api.SendPositions();
+        Equal(0, server.Watched);
+        state.Positions["x"] = new(5, 1, 1, 0, 1000, false, Saved: DateTime.UtcNow);
+        await api.SendPositions(); // already unmarked: flipped there and back
+        Equal(0, server.Watched);
+    }),
+    ("fresh links: the small request, else the whole item", async () =>
+    {
+        using var server = new FakeServer();
+        var (api, _) = server.Client(dir);
+        var video = (await api.GetItem(5)).Videos[0];
+        Equal("linked", Api.PickStream(await api.Relink(video, default), 0).Url);
+        server.NoLinks = true;
+        Equal("four-k", Api.PickStream(await api.Relink(video, default), 0).Url);
+        Equal(2, server.Calls("items/5"));
     }),
     ("serial: progress, next episode, stream", async () =>
     {
@@ -171,10 +267,10 @@ var tests = new (string Name, Func<Task> Body)[]
         state.Positions["gone"] = new(404, 0, 1, 5, 1000, false);
         state.Positions["x"] = new(5, 1, 3, 950, 1000, true);
         await api.SendPositions();
-        Equal(2, state.Positions.Count);
+        Equal(2, Unsent(state));
         server.Broken = false;
         await api.SendPositions();
-        Equal(0, state.Positions.Count);
+        Equal(0, Unsent(state));
         Equal(1, server.Calls("watching/toggle?id=5&video=3&season=1&status=1"));
     }),
     ("a block page does not delete positions, and a late retry does not win", async () =>
@@ -183,7 +279,7 @@ var tests = new (string Name, Func<Task> Body)[]
         var (api, state) = server.Client(dir);
         state.Positions["x"] = new(5, 1, 3, 100, 1000, false);
         await api.SendPositions();
-        Equal(1, state.Positions.Count);
+        Equal(1, Unsent(state));
         server.Broken = true;
         var old = api.SendPositions();
         state.Positions["x"] = new(5, 1, 3, 950, 1000, false);
@@ -191,7 +287,7 @@ var tests = new (string Name, Func<Task> Body)[]
         server.Broken = false;
         await Task.WhenAll(old, last);
         Equal(true, server.Log.Last(c => c.Contains("marktime")).EndsWith("time=950"));
-        Equal(0, state.Positions.Count);
+        Equal(0, Unsent(state));
     }),
     ("player: going back to the first audio track is remembered", () => WithMpv(async player =>
     {
@@ -215,6 +311,15 @@ var tests = new (string Name, Func<Task> Body)[]
         stop.Cancel();
         Equal(End.Failed, (await play).End);
     })),
+    ("player: mpv that stops answering by itself is killed", () => WithMpv(async player =>
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var play = player.Play(Test(60));
+        await Until(() => player.Time > 1.5); // alive through several checks
+        Process.Start("kill", ["-STOP", $"{player.ProcessId}"]).WaitForExit();
+        var result = await play;
+        Equal((End.Failed, "mpv завис"), (result.End, result.Error));
+    }, check: 0.4)),
     ("player: resume, control, tracks, end", () => WithMpv(async player =>
     {
         var ticks = 0;
@@ -292,14 +397,16 @@ foreach (var (name, body) in tests)
 Directory.Delete(dir, true);
 return failed;
 
+static int Unsent(State state) => state.Positions.Values.Count(p => !p.Sent);
+
 static PlayRequest Test(int seconds) =>
     new($"av://lavfi:testsrc=duration={seconds}:size=64x64:rate=10", "Тест", 0, null, 100, null, null, []);
 
-static async Task WithMpv(Func<Player, Task> body)
+static async Task WithMpv(Func<Player, Task> body, double check = 5)
 {
     try { Process.Start(new ProcessStartInfo("mpv", "--version") { RedirectStandardOutput = true })!.WaitForExit(); }
     catch (System.ComponentModel.Win32Exception) { Console.WriteLine("      (skipped: no mpv in PATH)"); return; }
-    var player = new Player("mpv");
+    var player = new Player("mpv") { CheckTime = TimeSpan.FromSeconds(check) };
     player.ExtraArgs.AddRange(["--vo=null", "--ao=null", "--force-window=no", "--really-quiet"]);
     await body(player);
 }

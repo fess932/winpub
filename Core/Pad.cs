@@ -16,11 +16,16 @@ public class PadRepeat
     const int DeadZone = 16000, TriggerZone = 100;
 
     Pad held;
+
+    /// <summary>What the last update let go of.</summary>
+    public Pad Released { get; private set; }
+
     long next;
 
     public Pad Update(Pad now, long milliseconds)
     {
         var pressed = now & ~held;
+        Released = held & ~now;
         if (now != held)
         {
             held = now;

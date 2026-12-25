@@ -13,7 +13,7 @@ public partial class MainWindow
     static string MpvPath => Path.Combine(AppContext.BaseDirectory, "mpv", "mpv.exe") is var bundled && File.Exists(bundled) ? bundled : "mpv";
 
     /// <summary>Plays a video and then the ones after it, until the user stops.</summary>
-    async Task Watch(Item item, Video video, double start)
+    async Task Watch(Task<Item> update, Video video, bool restart = false)
     {
         if (player != null) return;
         var page = pages.Peek();
@@ -21,28 +21,37 @@ public partial class MainWindow
         stop = new();
         var ct = stop.Token;
         var current = video;
+        Item? item = null;
         Toast("Открываю…");
+#if UITEST
+        player.ExtraArgs.AddRange((Environment.GetEnvironmentVariable("WINPUB_MPV") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries));
+#endif
         player.Progress += () => SavePosition(current);
+        player.Skip += Skip;
         try
         {
+            // The page may show a stored position; the film must start from the real one.
+            item = await update.WaitAsync(ct);
+            current = item.Videos.FirstOrDefault(v => (v.Season, v.Number) == (video.Season, video.Number)) ?? throw new ApiException("Этого видео больше нет");
+            double start = restart ? 0 : current.Resume;
             var retries = 0;
             while (true)
             {
-                // Links expire, so an old page asks for new ones.
+                // Links expire, so stored ones are not good enough.
                 if (retries > 0 || DateTime.UtcNow - item.Loaded > TimeSpan.FromMinutes(30))
                 {
-                    item = await api.GetItem(item.Id, ct);
-                    current = item.Videos.First(v => (v.Season, v.Number) == (current.Season, current.Number));
+                    var linked = await api.Relink(current, ct);
+                    item.Videos[item.Videos.IndexOf(current)] = current = linked;
                 }
                 sent = DateTime.UtcNow;
                 var (url, subs) = Api.PickStream(current, state.MaxWidth);
                 var tracks = state.Tracks.GetValueOrDefault($"{item.Id}");
-                var title = item.Videos.Count > 1 ? $"{item.Title} · {EpisodeName(current)} {current.Title}" : item.Title;
+                var subtitle = item.Videos.Count > 1 ? $"{EpisodeName(current)} · {current.Title}" : "";
                 var bandwidth = await api.GetBandwidth(url, state.MaxWidth, ct);
                 ct.ThrowIfCancellationRequested();
                 playing = (item, current);
                 skip = 0;
-                var result = await player.Play(new(url, title, start, bandwidth, state.Volume, tracks?.Audio, tracks?.Sub, subs), ct);
+                var result = await player.Play(new(url, item.Title, start, bandwidth, state.Volume, tracks?.Audio, tracks?.Sub, subs, new(subtitle, item.Info, item.Plot, gamepad.Connected)), ct);
 
                 state.Volume = player.Volume;
                 if (result.Duration > 0) state.Tracks[$"{item.Id}"] = new(player.Audio, player.Sub);
@@ -50,7 +59,11 @@ public partial class MainWindow
                 SendPositions();
                 // The list keeps up, so that going back to this episode continues where it stopped.
                 var index = item.Videos.IndexOf(current);
-                if (result.Duration > 0) item.Videos[index] = current = current with { Time = (int)result.Time, Duration = (int)result.Duration };
+                if (result.Duration > 0) item.Videos[index] = current = current with
+                {
+                    Time = (int)result.Time, Status = Video.Finished(result.Time, result.Duration) ? 1 : 0,
+                    Duration = current.Duration > 0 ? current.Duration : (int)result.Duration,
+                };
                 if (result.End == End.Failed)
                 {
                     App.Log($"mpv: {result.Error}");
@@ -81,7 +94,7 @@ public partial class MainWindow
             else
             {
                 Activate();
-                if (IsOpen(page)) Replace(ItemPage(item.Id));
+                if (IsOpen(page)) Replace(ItemPage(video.Id, item));
             }
         }
     }
@@ -91,7 +104,7 @@ public partial class MainWindow
     {
         if (player is not { Duration: > 0 } p) return;
         state.Positions[State.Key(video.Id, video.Season, video.Number)] =
-            new(video.Id, video.Season, video.Number, (int)p.Time, (int)p.Duration, Video.Finished(p.Time, p.Duration));
+            new(video.Id, video.Season, video.Number, (int)p.Time, (int)p.Duration, Video.Finished(p.Time, p.Duration), Saved: DateTime.UtcNow);
         state.Save();
         if (DateTime.UtcNow - sent < TimeSpan.FromMinutes(1)) return;
         sent = DateTime.UtcNow;
@@ -107,23 +120,31 @@ public partial class MainWindow
 
     void ControlPlayer(Pad pressed)
     {
-        void On(Pad button, params object[] command)
+        (Pad Button, string Key)[] keys =
+        [
+            (Pad.A, "ENTER"), (Pad.Start, "TAB"), (Pad.LB, "Shift+LEFT"), (Pad.RB, "Shift+RIGHT"),
+            (Pad.Left, "LEFT"), (Pad.Right, "RIGHT"), (Pad.Up, "UP"), (Pad.Down, "DOWN"),
+        ];
+        foreach (var (button, key) in keys)
+            if (pressed.HasFlag(button)) _ = player!.Send("keypress", key);
+        foreach (var (button, key) in TrackKeys)
+            if (pressed.HasFlag(button)) _ = player!.Send("keydown", key);
+        if (pressed.HasFlag(Pad.B))
         {
-            if (pressed.HasFlag(button)) _ = player!.Send(command);
+            if (player!.MenuOpen) _ = player.Send("keypress", "ESC");
+            else stop.Cancel();
         }
-        On(Pad.A, "osd-auto", "cycle", "pause");
-        On(Pad.X, "osd-msg", "cycle", "audio");
-        On(Pad.Y, "osd-msg", "cycle", "sub");
-        On(Pad.Left, "osd-msg-bar", "seek", -10);
-        On(Pad.Right, "osd-msg-bar", "seek", 10);
-        On(Pad.LB, "osd-msg-bar", "seek", -60);
-        On(Pad.RB, "osd-msg-bar", "seek", 60);
-        On(Pad.Up, "osd-msg-bar", "add", "volume", 5);
-        On(Pad.Down, "osd-msg-bar", "add", "volume", -5);
-        On(Pad.Start, "show-progress");
-        if (pressed.HasFlag(Pad.B)) stop.Cancel();
         if (pressed.HasFlag(Pad.LT)) Skip(-1);
         if (pressed.HasFlag(Pad.RT)) Skip(1);
+    }
+
+    /// <summary>These act differently when held, so the player gets to know when they are let go.</summary>
+    static readonly (Pad Button, string Key)[] TrackKeys = [(Pad.X, "a"), (Pad.Y, "s")];
+
+    void ReleasePlayer(Pad released)
+    {
+        foreach (var (button, key) in TrackKeys)
+            if (released.HasFlag(button)) _ = player?.Send("keyup", key);
     }
 
     void Skip(int step)

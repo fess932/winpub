@@ -15,6 +15,8 @@ class FakeServer : IDisposable
     public string Url => url;
     public int Refreshes;
     public int RefreshStatus = 200;
+    public int Time = 100, Watched;
+    public bool NewEpisode, NoLinks;
     public bool Broken;
     public int Forbidden;
     public List<string> Log => calls;
@@ -83,21 +85,24 @@ class FakeServer : IDisposable
         return path switch
         {
             "device/info" => (200, $$$$"""{"device":{"id":9,"settings":{"supportHevc":{"value":{{{{on}}}}},"supportHdr":{"value":{{{{on}}}}},"support4k":{"value":"{{{{on}}}}"} } } }"""),
+            "history?perpage=50" => (200, """{"history":[{"last_seen":200,"item":{"id":2}},{"last_seen":100,"item":{"id":1}},{"last_seen":"50","item":{"id":2}}]}"""),
             "release" => (200, $$$"""
                 {"tag_name":"v1.10.0","body":"notes","assets":[{"name":"WinPub.zip","browser_download_url":"{{{url}}}/app.zip","digest":"sha256:{{{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zip)).ToLower()}}}"}]}
                 """),
             "items/5" => (200, $$$"""
                 {"item":{"id":5,"title":"Сериал","year":2020,"plot":null,"duration":{"average":1000.5},"kinopoisk_rating":7.25,
                  "seasons":[{"number":1,"episodes":[
-                   {"number":1,"title":"a","duration":1000,"files":[{{{files}}}],"subtitles":[{"lang":"rus","url":"s.srt"},{"lang":"eng","url":null}]},
+                   {"id":77,"number":1,"title":"a","duration":1000,"files":[{{{files}}}],"subtitles":[{"lang":"rus","url":"s.srt"},{"lang":"eng","url":null}]},
                    {"number":3,"title":"c","duration":1000,"files":[]}]},
-                  {"number":2,"episodes":[{"number":1,"title":"d","duration":1000}]}]}}
+                  {"number":2,"episodes":[{"number":1,"title":"d","duration":1000}{{{(NewEpisode ? ",{\"number\":2}" : "")}}}]}]}}
                 """),
-            "watching?id=5" => (200, """
-                {"item":{"seasons":[{"number":1,"episodes":[{"number":1,"time":1000,"status":1},{"number":3,"time":100,"status":0}]},
-                 {"number":2,"episodes":[{"number":1,"time":0,"status":-1}]}]}}
+            "items/media-links?mid=77" => NoLinks ? (404, "{}") : (200, """{"files":[{"w":3840,"urls":{"hls4":"linked"}}],"subtitles":[]}"""),
+            "watching?id=5" => (200, $$$"""
+                {"item":{"seasons":[{"number":1,"episodes":[{"number":1,"time":{{{Time}}}0,"status":1},{"number":3,"time":{{{Time}}},"status":0}]},
+                 {"number":2,"episodes":[{"number":1,"time":0,"status":-1}{{{(NewEpisode ? ",{\"number\":2}" : "")}}}]}]}}
                 """),
             _ when path.StartsWith("watching/marktime?id=404") => (404, "{}"),
+            _ when path.StartsWith("watching/toggle") => (200, $$$"""{"watched":{{{(Watched = path.Contains("status=1") ? 1 : 1 - Watched)}}}}"""),
             "items/404" => (404, "{}"),
             _ when path.StartsWith("items/fresh") => (200, $$$"""
                 {"items":[{"id":7,"title":"Кот &amp; пёс","year":"2024","quality":2160,"posters":{"medium":"p.jpg"}}],

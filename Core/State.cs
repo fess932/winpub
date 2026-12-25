@@ -3,8 +3,8 @@ using System.Text.Json;
 
 namespace WinPub;
 
-/// <summary>A position kino.pub has not confirmed yet.</summary>
-public record Pending(int Id, int Season, int Video, int Time, int Duration, bool Watched);
+/// <summary>Where a video was stopped on this computer. Sent: kino.pub has it too.</summary>
+public record Position(int Id, int Season, int Video, int Time, int Duration, bool Watched, bool Sent = false, DateTime Saved = default);
 
 public record Tracks(int? Audio, int? Sub);
 
@@ -17,11 +17,17 @@ public class State
     public int MaxWidth { get; set; }
     public bool Fullscreen { get; set; }
     public double Volume { get; set; } = 100;
-    public Dictionary<string, Pending> Positions { get; set; } = [];
+    public Dictionary<string, Position> Positions { get; set; } = [];
     public Dictionary<string, Tracks> Tracks { get; set; } = [];
     public List<string> Searches { get; set; } = [];
 
+    /// <summary>When 4K, HEVC and HDR were last seen on for this device.</summary>
+    public DateTime DeviceChecked { get; set; }
+
     string path = "";
+
+    /// <summary>Where the app keeps its data.</summary>
+    public string Folder => Path.GetDirectoryName(path)!;
 
     public static string Key(int id, int season, int video) => $"{id}/{season}/{video}";
 

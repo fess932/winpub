@@ -18,6 +18,8 @@ public record DeviceCode(string Code, string UserCode, string Url, int Interval,
 
 public record Card(int Id, string Title, string Subtitle, string? Poster);
 
+public record CardPage(List<Card> Cards, bool More);
+
 public record Video(int Id, int Season, int Number, string Title, int Duration, int Time, int Status, JsonNode Node)
 {
     /// <summary>Where to continue from. A finished video starts over.</summary>
@@ -26,9 +28,11 @@ public record Video(int Id, int Season, int Number, string Title, int Duration, 
     public static bool Finished(double time, double duration) => duration > 0 && time >= duration * 0.9;
 }
 
-public record Item(int Id, string Title, string Info, string Plot, string? Poster, bool IsSerial, List<Video> Videos)
+public record Item(int Id, string Title, string Info, string Plot, string? Poster, bool IsSerial, List<Video> Videos, DateTime Loaded)
 {
-    public DateTime Loaded { get; } = DateTime.UtcNow;
+    /// <summary>True when both would look the same on the screen.</summary>
+    public bool Same(Item other) => this with { Videos = Videos, Loaded = other.Loaded } == other with { Videos = Videos }
+        && Videos.Select(v => v with { Node = null! }).SequenceEqual(other.Videos.Select(v => v with { Node = null! }));
 
     /// <summary>What the main button plays: the started video, else the first one after the last watched.</summary>
     public Video? Next => Videos.LastOrDefault(v => v.Status == 0 && v.Resume > 0)
@@ -41,7 +45,6 @@ public class Api
     // The public credentials of the open source Kodi add-on (quarckster/kodi.kino.pub).
     const string ClientId = "xbmc", ClientSecret = "cgg3gtifu46urtfp2zp1nqtba0k2ezxh";
     const string NoAnswer = "kino.pub не отвечает. Проверь интернет.";
-    static readonly TimeSpan CacheTime = TimeSpan.FromMinutes(5);
 
     readonly State state;
     readonly string host;
@@ -51,7 +54,7 @@ public class Api
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
     }) { Timeout = TimeSpan.FromSeconds(30) };
     readonly SemaphoreSlim refreshing = new(1), sending = new(1);
-    readonly Dictionary<string, (DateTime Time, JsonNode Data)> cache = [];
+    readonly DiskCache cache;
 
     public Gate Gate { get; }
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(3);
@@ -61,6 +64,7 @@ public class Api
         this.state = state;
         this.host = host;
         Gate = new Gate(state.Requests);
+        cache = new(Path.Combine(state.Folder, "cache"));
         http.DefaultRequestHeaders.UserAgent.ParseAdd("WinPub/1.0");
     }
 
@@ -130,22 +134,22 @@ public class Api
     public void Logout()
     {
         state.Access = state.Refresh = null;
+        state.DeviceChecked = default;
         state.Save();
-        lock (cache) cache.Clear();
+        cache.Clear();
     }
 
     // ---- requests ----
 
-    public async Task<JsonNode> Get(string path, CancellationToken ct = default, bool cached = false)
-    {
-        lock (cache)
-            if (cached && cache.TryGetValue(path, out var hit) && DateTime.UtcNow - hit.Time < CacheTime) return hit.Data;
-        var data = await Send(HttpMethod.Get, path, null, ct);
-        if (cached) lock (cache) cache[path] = (DateTime.UtcNow, data);
-        return data;
-    }
+    public Task<JsonNode> Get(string path, CancellationToken ct = default, bool store = false) => Send(HttpMethod.Get, path, null, ct, store);
 
-    async Task<JsonNode> Send(HttpMethod method, string path, Dictionary<string, string>? form, CancellationToken ct)
+    /// <summary>The last stored answer, however old.</summary>
+    public Task<(JsonNode Data, DateTime Loaded)?> GetStored(string path) => Task.Run<(JsonNode, DateTime)?>(() =>
+        cache.Read(path) is { } file && Parse(System.Text.Encoding.UTF8.GetString(file.Data)) is { } data ? (data, file.Written) : null);
+
+    public void CleanCache() => cache.DeleteOld();
+
+    async Task<JsonNode> Send(HttpMethod method, string path, Dictionary<string, string>? form, CancellationToken ct, bool store = false)
     {
         var refreshed = false;
         for (var attempt = 1; ; attempt++)
@@ -183,15 +187,17 @@ public class Api
                 continue;
             }
             if ((int)status >= 400) throw new ApiException($"kino.pub ответил ошибкой {(int)status}", (int)status);
-            return Parse(body) ?? throw new ApiException("kino.pub прислал непонятный ответ");
+            var data = Parse(body) ?? throw new ApiException("kino.pub прислал непонятный ответ");
+            if (store) await Task.Run(() => cache.Write(path, System.Text.Encoding.UTF8.GetBytes(body)), default);
+            return data;
         }
     }
 
     /// <summary>A poster, from disk when it was downloaded before.</summary>
-    public async Task<byte[]> GetImage(string url, string cacheDir, CancellationToken ct)
+    public async Task<byte[]> GetImage(string url, CancellationToken ct)
     {
-        var file = Path.Combine(cacheDir, Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(url))));
-        if (File.Exists(file)) return await File.ReadAllBytesAsync(file, ct);
+        var key = new Uri(url).AbsolutePath; // the site moves between domains, the pictures stay the same
+        if (cache.Read(key) is { } stored) return stored.Data;
         // A stuck poster would hold up everything else, so it gets little time.
         var bytes = await Gate.Run(false, async () =>
         {
@@ -199,10 +205,7 @@ public class Api
             limit.CancelAfter(TimeSpan.FromSeconds(5));
             return await http.GetByteArrayAsync(url, limit.Token);
         }, ct);
-        Directory.CreateDirectory(cacheDir);
-        var temp = $"{file}.{Guid.NewGuid():N}";
-        await File.WriteAllBytesAsync(temp, bytes, default);
-        File.Move(temp, file, true);
+        cache.Write(key, bytes);
         return bytes;
     }
 
@@ -210,19 +213,38 @@ public class Api
 
     public static string Q(string s) => Uri.EscapeDataString(s);
 
-    public async Task<(List<Card> Cards, bool More)> GetCards(string path, int page, CancellationToken ct)
+    /// <summary>One page of a list. With stored: only from disk, null if it is not there.</summary>
+    public async Task<CardPage?> GetCards(string path, int page, bool stored, CancellationToken ct)
     {
-        var r = await Get($"{path}{(path.Contains('?') ? '&' : '?')}page={page}", ct, cached: true);
+        path = $"{path}{(path.Contains('?') ? '&' : '?')}page={page}";
+        var r = stored ? (await GetStored(path))?.Data : await Get(path, ct, store: true);
+        if (r == null) return null;
         var paging = r["pagination"];
-        return (Cards(r), Int(paging?["current"]) < Int(paging?["total"]));
+        return new(Cards(r), Int(paging?["current"]) < Int(paging?["total"]));
     }
 
-    /// <summary>Unfinished films and serials.</summary>
-    public async Task<List<Card>> GetWatching(CancellationToken ct)
+    /// <summary>Unfinished films and serials, the last watched first.</summary>
+    public async Task<CardPage?> GetWatching(bool stored, CancellationToken ct)
     {
-        var serials = Get("watching/serials", ct);
-        var movies = Get("watching/movies", ct);
-        return [.. Cards(await serials), .. Cards(await movies)];
+        const string serials = "watching/serials", movies = "watching/movies", history = "history?perpage=50";
+        var answers = new List<JsonNode?>();
+        foreach (var path in new[] { serials, movies, history })
+        {
+            try
+            {
+                answers.Add(stored ? (await GetStored(path))?.Data : await Get(path, ct, store: true));
+            }
+            catch (ApiException) when (path == history)
+            {
+                answers.Add(null); // only the order depends on it
+            }
+        }
+        if (answers[0] == null || answers[1] == null) return null;
+        // The lists carry no dates. The history does, and what was watched here is known without it.
+        var seen = Array(answers[2]?["history"]).Select(h => (Id: Int(At(h["item"], "id")), Time: Num(h["last_seen"])))
+            .Concat(state.Positions.Values.Select(p => (p.Id, Time: (p.Saved - DateTime.UnixEpoch).TotalSeconds)))
+            .GroupBy(h => h.Id).ToDictionary(g => g.Key, g => g.Max(h => h.Time));
+        return new([.. Cards(answers[0]!).Concat(Cards(answers[1]!)).OrderByDescending(c => seen.GetValueOrDefault(c.Id))], false);
     }
 
     static List<Card> Cards(JsonNode r) => [.. Array(r["items"]).Select(i => new Card(
@@ -230,26 +252,63 @@ public class Api
         Int(i["new"]) is > 0 and var n ? $"Новых серий: {n}" : Join(" · ", Year(i), Quality(i)),
         Str(At(i["posters"], "medium")) ?? Str(At(i["posters"], "small"))))];
 
+    /// <summary>The item as last seen, without asking the site. Null if it was never opened.</summary>
+    public async Task<Item?> GetStoredItem(int id)
+    {
+        if (await GetStored($"items/{id}") is not { } item) return null;
+        var watching = await GetStored($"watching?id={id}");
+        var progress = watching?.Loaded > item.Loaded ? watching : null;
+        // What was watched here since then is newer than the stored answer.
+        var asked = progress?.Loaded ?? item.Loaded;
+        return Build(id, item.Data, progress?.Data, item.Loaded, Local(p => !p.Sent || p.Saved > asked));
+    }
+
+    /// <summary>
+    /// The item as it is now. Descriptions and old episodes do not change, so a known item costs one small request
+    /// for the progress. That answer lists every episode, so a new one is noticed and only then the item is loaded again.
+    /// </summary>
     public async Task<Item> GetItem(int id, CancellationToken ct = default)
     {
-        // Taken before the request: a position sent meanwhile would be missing from both places.
-        var positions = new Dictionary<string, Pending>(state.Positions);
-        var i = (await Get($"items/{id}", ct))["item"] ?? throw new ApiException("Такого видео больше нет");
+        // The site knows best, except for what it has not been told. Taken before the request:
+        // a position sent meanwhile would be missing from both places.
+        var positions = Local(p => !p.Sent);
+        var watching = $"watching?id={id}";
+        if (await GetStored($"items/{id}") is { } known)
+        {
+            var progress = await Get(watching, ct, store: true);
+            var item = Build(id, known.Data, progress, known.Loaded, positions);
+            var episodes = Progress(progress).Keys;
+            if (episodes.Count > 0 && episodes.All(item.Videos.Select(v => (v.Season, v.Number)).ToHashSet().Contains)) return item;
+        }
+        var data = await Get($"items/{id}", ct, store: true);
+        var full = Build(id, data, null, DateTime.UtcNow, positions);
+        return full.Videos.All(v => v.Node["watching"] is JsonObject) ? full
+            : Build(id, data, await Get(watching, ct, store: true), DateTime.UtcNow, positions);
+    }
+
+    Dictionary<string, Position> Local(Func<Position, bool> which) => state.Positions.Where(p => which(p.Value)).ToDictionary();
+
+    static Dictionary<(int, int), JsonNode> Progress(JsonNode? answer)
+    {
+        var result = new Dictionary<(int, int), JsonNode>();
+        var w = answer?["item"];
+        foreach (var (s, n) in Array(w?["seasons"]).Select((s, n) => (s, n)))
+            foreach (var (e, k) in Array(s["episodes"]).Select((e, k) => (e, k))) result[(Number(s, n), Number(e, k))] = e;
+        foreach (var (v, k) in Array(w?["videos"]).Select((v, k) => (v, k))) result[(0, Number(v, k))] = v;
+        return result;
+    }
+
+    static Item Build(int id, JsonNode data, JsonNode? watching, DateTime loaded, Dictionary<string, Position> positions)
+    {
+        var i = data["item"] ?? throw new ApiException("Такого видео больше нет");
         var seasons = Array(i["seasons"]).ToList();
         var nodes = seasons.Count > 0
             ? seasons.SelectMany((s, n) => Array(s["episodes"]).Select((e, k) => (Season: Number(s, n), Number: Number(e, k), Node: e))).ToList()
             : [.. Array(i["videos"]).Select((v, k) => (Season: 0, Number: Number(v, k), Node: v))];
-        var watching = new Dictionary<(int, int), JsonNode>();
-        if (nodes.Any(n => n.Node["watching"] is not JsonObject))
-        {
-            var w = (await Get($"watching?id={id}", ct))["item"];
-            foreach (var (s, n) in Array(w?["seasons"]).Select((s, n) => (s, n)))
-                foreach (var (e, k) in Array(s["episodes"]).Select((e, k) => (e, k))) watching[(Number(s, n), Number(e, k))] = e;
-            foreach (var (v, k) in Array(w?["videos"]).Select((v, k) => (v, k))) watching[(0, Number(v, k))] = v;
-        }
+        var progress = Progress(watching);
         var videos = nodes.Select(n =>
         {
-            var w = (n.Node["watching"] as JsonObject) ?? watching.GetValueOrDefault((n.Season, n.Number));
+            var w = progress.GetValueOrDefault((n.Season, n.Number)) ?? (n.Node["watching"] as JsonObject);
             var local = positions.GetValueOrDefault(State.Key(id, n.Season, n.Number));
             return new Video(id, n.Season, n.Number, Title(n.Node), Int(n.Node["duration"]),
                 local?.Time ?? Int(w?["time"]), local != null ? (local.Watched ? 1 : 0) : w == null ? -1 : Int(w["status"]), n.Node);
@@ -257,7 +316,26 @@ public class Api
         var minutes = Int(At(i["duration"], "average")) / 60;
         var info = Join(" · ", Year(i), Join(", ", [.. Array(i["countries"]).Select(Title)]), Join(", ", [.. Array(i["genres"]).Select(Title)]),
             minutes > 0 ? $"{minutes} мин" : "", Quality(i), Rating("Кинопоиск", i["kinopoisk_rating"]), Rating("IMDb", i["imdb_rating"]));
-        return new(id, Title(i), info, WebUtility.HtmlDecode(Str(i["plot"]) ?? ""), Str(At(i["posters"], "big")), seasons.Count > 0, videos);
+        return new(id, Title(i), info, WebUtility.HtmlDecode(Str(i["plot"]) ?? ""), Str(At(i["posters"], "big")), seasons.Count > 0, videos, loaded);
+    }
+
+    /// <summary>The video with fresh links: stored ones expire.</summary>
+    public async Task<Video> Relink(Video video, CancellationToken ct)
+    {
+        if (Int(video.Node["id"]) is > 0 and var media)
+        {
+            try
+            {
+                var links = await Get($"items/media-links?mid={media}", ct);
+                if (Array(links["files"]).Any(f => Str(At(f["urls"] ?? f["url"], "hls4")) != null)) return video with { Node = links };
+            }
+            catch (ApiException e) when (e.Status is >= 400 and < 500)
+            {
+                // fall back to the whole item
+            }
+        }
+        var item = Build(video.Id, await Get($"items/{video.Id}", ct, store: true), null, DateTime.UtcNow, []);
+        return video with { Node = item.Videos.FirstOrDefault(v => (v.Season, v.Number) == (video.Season, video.Number))?.Node ?? throw new ApiException("Этой серии больше нет") };
     }
 
     /// <summary>The stream to play: HLS4 of the widest file within the limit.</summary>
@@ -294,14 +372,14 @@ public class Api
         await sending.WaitAsync();
         try
         {
-            foreach (var key in state.Positions.Keys.ToList())
+            foreach (var key in Local(p => !p.Sent).Keys)
             {
                 if (!state.Positions.TryGetValue(key, out var p)) continue;
                 var target = $"id={p.Id}&video={p.Video}" + (p.Season > 0 ? $"&season={p.Season}" : "");
                 try
                 {
                     await Get($"watching/marktime?{target}&time={p.Time}");
-                    if (p.Watched) await Get($"watching/toggle?{target}&status=1");
+                    if (p.Watched || p.Time == 0) await SetWatched(target, p.Watched);
                 }
                 catch (ApiException e) when (e.Status == 404)
                 {
@@ -312,7 +390,7 @@ public class Api
                     continue;
                 }
                 // The film may have moved on while the request was in flight.
-                if (state.Positions.GetValueOrDefault(key) == p) state.Positions.Remove(key);
+                if (state.Positions.GetValueOrDefault(key) == p) state.Positions[key] = p with { Sent = true };
                 state.Save();
             }
         }
@@ -320,6 +398,13 @@ public class Api
         {
             sending.Release();
         }
+    }
+
+    async Task SetWatched(string target, bool watched)
+    {
+        var answer = await Get($"watching/toggle?{target}&status={(watched ? 1 : 0)}");
+        // The API documents only flipping. If it flipped the wrong way, flip it back.
+        if (Str(answer["watched"]) is { } now && (now is "1" or "true") != watched) await Get($"watching/toggle?{target}");
     }
 
     // ---- device ----
@@ -332,7 +417,12 @@ public class Api
         for (var attempt = 0; ; attempt++)
         {
             var device = (await Get("device/info", ct))["device"];
-            if (wanted.All(name => On(device?["settings"]?[name]))) return true;
+            if (wanted.All(name => On(device?["settings"]?[name])))
+            {
+                state.DeviceChecked = DateTime.UtcNow;
+                state.Save();
+                return true;
+            }
             if (attempt > 0) return false;
             await Send(HttpMethod.Post, $"device/{Int(device?["id"])}/settings", wanted.ToDictionary(n => n, _ => "1"), ct);
         }
