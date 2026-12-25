@@ -469,7 +469,7 @@ public class Api
 
     public static string? Str(JsonNode? n) => n is JsonValue ? n.ToString() : null;
 
-    static double Num(JsonNode? n) => double.TryParse(Str(n), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
+    public static double Num(JsonNode? n) => double.TryParse(Str(n), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : 0;
 
     public static int Int(JsonNode? n) => (int)Num(n);
 

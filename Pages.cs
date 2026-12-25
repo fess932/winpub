@@ -566,10 +566,20 @@ public partial class MainWindow
         body.Children.Add(Header("Настройки"));
         Choice("Максимальное качество", [("Лучшее", 0), ("1080p", 1920), ("720p", 1280), ("480p", 854)], state.MaxWidth, v => state.MaxWidth = v);
         Choice("Картинка", [("Улучшенная", true), ("Обычная", false)], state.BetterPicture, v => state.BetterPicture = v);
+        Choice("Полный экран в фильме", [("Монопольный", true), ("Окном", false)], state.ExclusiveScreen, v => state.ExclusiveScreen = v);
+        var card = Picture.GpuName();
+        var gpu = Picture.Parse(card);
+        (string, Motion)[] motions = [("Как в фильме", Motion.Plain), ("Без рывков", Motion.Smooth)];
+        if (Picture.CanGenerate(gpu)) motions = [.. motions, ("Генерация кадров", Motion.Generated)];
+        Choice("Плавность", motions, state.Motion, v => state.Motion = v);
+        if (Picture.Upscaler(gpu) != null)
+            Choice("Апскейл видеокартой до 4K", [("Выключен", false), (gpu == Gpu.Nvidia ? "RTX Super Resolution" : "Intel Super Resolution", true)], state.GpuUpscale, v => state.GpuUpscale = v);
+        Choice("Герцовка экрана под фильм", [("Выключена", false), ("Включена", true)], state.MatchRate, v => state.MatchRate = v);
         Choice("Декодирование видео", [("Видеокарта", false), ("Процессор", true)], state.SoftwareDecoding, v => state.SoftwareDecoding = v);
         Choice("Одновременных запросов", [("1", 1), ("2", 2), ("4", 4), ("8", 8)], state.Requests, v => api.Gate.Max = state.Requests = v);
         Choice("Окно", [("Обычное", false), ("На весь экран", true)], state.Fullscreen, SetFullscreen);
         body.Children.Add(Message("HDR идёт на экран напрямую, если в Windows включён режим HDR (Win + Alt + B). Если видео дёргается, поставь обычную картинку. Если на нём битые пиксели, попробуй процессор."));
+        body.Children.Add(Message($"Видеокарта: {card}"));
         var logout = new Button { Content = "Выйти из аккаунта", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 24, 0, 0) };
         logout.Click += (_, _) => { api.Logout(); ShowActivation(); };
         body.Children.Add(logout);

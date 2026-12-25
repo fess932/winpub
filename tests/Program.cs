@@ -112,6 +112,29 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal("WinPub.exe,mine.dll", string.Join(",", Directory.GetFiles(app).Select(Path.GetFileName).Order(StringComparer.Ordinal)));
         return Task.CompletedTask;
     }),
+    ("screen: a rate that fits the film", () =>
+    {
+        int[] tv = [23, 24, 25, 29, 30, 50, 59, 60, 100, 119, 120];
+        Equal(119, Display.Choose(23.976, 60, tv));
+        Equal(120, Display.Choose(24, 60, tv));
+        Equal(100, Display.Choose(25, 60, tv));
+        Equal(23, Display.Choose(23.976, 60, [23, 24, 59, 60]));
+        Equal(24, Display.Choose(23.976, 60, [24, 60]));
+        Equal(null, Display.Choose(23.976, 119, tv));
+        Equal(null, Display.Choose(24, 60, [60]));
+        Equal(null, Display.Choose(0, 60, tv));
+        return Task.CompletedTask;
+    }),
+    ("picture: only what the video card can do", () =>
+    {
+        var state = new State { GpuUpscale = true, Motion = Motion.Generated };
+        string Scripted(string card) => string.Join(" ", Picture.Options(state, Picture.Parse(card)).Where(o => o.Contains("winpub-")).Select(o => o.Split("winpub-")[1]));
+        Equal("upscale=nvidia", Scripted("NVIDIA GeForce RTX 4070"));
+        Equal("generate=yes", Scripted("AMD Radeon RX 7800 XT"));
+        Equal("upscale=intel", Scripted("Intel(R) Arc(TM) A770"));
+        Equal("", Scripted("Parallels Display Adapter (WDDM)"));
+        return Task.CompletedTask;
+    }),
     ("activation waits for the code, then saves tokens", async () =>
     {
         using var server = new FakeServer();
@@ -338,7 +361,7 @@ var tests = new (string Name, Func<Task> Body)[]
         player.Progress += () => ticks++;
         var sub = Path.Combine(dir, "a.srt");
         File.WriteAllText(sub, "1\n00:00:00,000 --> 00:01:00,000\nhi\n");
-        var play = player.Play(Test(60) with { BetterPicture = true, SoftwareDecoding = true, Start = 20, Volume = 55, Sub = 2, Subs = [(sub, "rus"), (sub, "eng")] });
+        var play = player.Play(Test(60) with { Picture = Picture.Options(new State { SoftwareDecoding = true, Motion = Motion.Smooth }, Gpu.Other), Start = 20, Volume = 55, Sub = 2, Subs = [(sub, "rus"), (sub, "eng")] });
         await Until(() => player.Time > 20.2 && player.Sub == 2);
         await player.Send("osd-msg-bar", "seek", 15);
         await Until(() => player.Time > 35);

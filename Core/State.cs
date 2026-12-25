@@ -21,6 +21,17 @@ public class State
 
     /// <summary>Decodes on the processor: slower, but free of the video driver's bugs.</summary>
     public bool SoftwareDecoding { get; set; }
+
+    /// <summary>The film gets the whole screen from Windows instead of a window over it.</summary>
+    public bool ExclusiveScreen { get; set; } = true;
+
+    /// <summary>RTX or Intel Video Super Resolution for videos up to 1080p.</summary>
+    public bool GpuUpscale { get; set; } = true;
+
+    /// <summary>Sets the refresh rate of the screen to the frame rate of the film.</summary>
+    public bool MatchRate { get; set; }
+
+    public Motion Motion { get; set; }
     public bool Fullscreen { get; set; }
     public double Volume { get; set; } = 100;
     public Dictionary<string, Position> Positions { get; set; } = [];

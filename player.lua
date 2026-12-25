@@ -489,3 +489,46 @@ for _, k in ipairs({
 for key, kind in pairs({a = 'audio', ['ф'] = 'audio', s = 'sub', ['ы'] = 'sub'}) do
     mp.add_forced_key_binding(key, 'key-' .. key, track_key(kind), {complex = true})
 end
+
+-- ---- the refresh rate of the screen ----
+
+if mp.get_opt('winpub-rate') == 'yes' then
+    -- Runs when the file is open and the window is not: the app sets the screen up and answers.
+    mp.add_hook('on_preloaded', 50, function(hook)
+        local fps
+        for _, t in ipairs(mp.get_property_native('track-list') or {}) do
+            if t.type == 'video' and not t.image and t['demux-fps'] then fps = fps or t['demux-fps'] end
+        end
+        if not fps then return end
+        hook:defer()
+        local done = false
+        local function continue()
+            if done then return end
+            done = true
+            hook:cont()
+        end
+        mp.register_script_message('winpub-ready', continue)
+        mp.add_timeout(6, continue)
+        mp.commandv('script-message', 'winpub-rate', tostring(fps))
+    end)
+end
+
+-- ---- what the video card adds ----
+
+local upscale, generate = mp.get_opt('winpub-upscale'), mp.get_opt('winpub-generate') == 'yes'
+if upscale or generate then
+    local applied
+    mp.observe_property('video-dec-params', 'native', function(_, video)
+        if not video or not video.w or applied == mp.get_property('path') then return end
+        applied = mp.get_property('path')
+        if upscale then
+            local width, height = mp.get_property_number('display-width'), mp.get_property_number('display-height')
+            local scale = width and height and math.min(width / video.w, height / video.h) or 1
+            local hdr = video.gamma == 'pq' or video.gamma == 'hlg'
+            if scale > 1.05 and video.w <= 1920 and not hdr then
+                mp.commandv('vf', 'add', string.format('@upscale:d3d11vpp=scaling-mode=%s:scale=%.4f', upscale, scale))
+            end
+        end
+        if generate then mp.commandv('vf', 'add', '@generate:amf_frc') end
+    end)
+end

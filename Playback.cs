@@ -28,6 +28,10 @@ public partial class MainWindow
 #endif
         player.Progress += () => SavePosition(current);
         player.Skip += Skip;
+        player.PrepareScreen = fps =>
+        {
+            if (Display.Match(fps) is { } rate) App.Log($"screen: {rate} Hz for {fps:0.###} frames a second");
+        };
         try
         {
             // The page may show a stored position; the film must start from the real one.
@@ -52,7 +56,7 @@ public partial class MainWindow
                 playing = (item, current);
                 skip = 0;
                 var result = await player.Play(new(url, item.Title, start, bandwidth, state.Volume, tracks?.Audio, tracks?.Sub, subs, new(subtitle, item.Info, item.Plot, gamepad.Connected),
-                    state.BetterPicture, state.SoftwareDecoding), ct);
+                    Picture.Options(state, Picture.Parse(Picture.GpuName()))), ct);
 
                 state.Volume = player.Volume;
                 if (result.Duration > 0) state.Tracks[$"{item.Id}"] = new(player.Audio, player.Sub);
@@ -91,6 +95,7 @@ public partial class MainWindow
         {
             player = null;
             playing = null;
+            Display.Restore();
             if (closing) Close();
             else
             {

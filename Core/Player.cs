@@ -7,8 +7,7 @@ using System.Text.Json.Nodes;
 namespace WinPub;
 
 public record PlayRequest(string Url, string Title, double Start, long? Bandwidth, double Volume,
-    int? Audio, int? Sub, List<(string Url, string Lang)> Subs, About? About = null,
-    bool BetterPicture = false, bool SoftwareDecoding = false);
+    int? Audio, int? Sub, List<(string Url, string Lang)> Subs, About? About = null, List<string>? Picture = null);
 
 /// <summary>What the player shows about the film.</summary>
 public record About(string Subtitle, string Info, string Plot, bool Gamepad);
@@ -49,6 +48,15 @@ public class Player(string mpv, string? logFile = null)
     /// <summary>Raised about every 15 seconds of video, and after a seek.</summary>
     public event Action? Progress;
 
+    /// <summary>Gets the screen ready for this many frames a second; the picture waits for it.</summary>
+    public Action<double>? PrepareScreen { get; set; }
+
+    async Task Prepare(double fps)
+    {
+        try { await Task.Run(() => PrepareScreen?.Invoke(fps)); }
+        finally { await Send("script-message", "winpub-ready"); }
+    }
+
     /// <summary>The previous (-1) or the next (1) video was asked for in the player.</summary>
     public event Action<int>? Skip;
 
@@ -77,8 +85,7 @@ public class Player(string mpv, string? logFile = null)
             "--no-config", "--fs", "--force-window=immediate", $"--input-ipc-server={address}",
             // HDR10 goes to the display as is when Windows is in HDR mode, and is tone mapped when it is not.
             "--vo=gpu-next", "--target-colorspace-hint=auto", "--target-colorspace-hint-mode=source",
-            $"--hwdec={(request.SoftwareDecoding ? "no" : "auto-safe")}",
-            .. request.BetterPicture ? ["--profile=high-quality", "--dscale-antiring=0.6", "--cscale-antiring=0.6", "--deband=yes"] : Array.Empty<string>(),
+            .. request.Picture ?? [],
             "--cache=yes", "--demuxer-max-bytes=600MiB", "--demuxer-max-back-bytes=200MiB",
             "--network-timeout=30", "--demuxer-lavf-o=seg_max_retry=5",
             $"--hls-bitrate={request.Bandwidth?.ToString() ?? "max"}",
@@ -124,6 +131,9 @@ public class Player(string mpv, string? logFile = null)
                         break;
                     case "client-message" when message["args"] is JsonArray { Count: 2 } a && (string?)a[0] == "winpub-skip":
                         Skip?.Invoke((string?)a[1] == "-1" ? -1 : 1);
+                        break;
+                    case "client-message" when message["args"] is JsonArray { Count: 2 } a && (string?)a[0] == "winpub-rate":
+                        _ = Prepare(Api.Num(a[1]));
                         break;
                     case "end-file":
                         end = (string?)message["reason"] switch { "eof" => End.Finished, "error" => End.Failed, _ => End.Stopped };
