@@ -16,9 +16,15 @@ public partial class App : Application
     public static void Restart()
     {
         single!.Dispose(); // else the new copy would see this one and quit
-        System.Diagnostics.Process.Start(Path.Combine(AppContext.BaseDirectory, "WinPub.exe"));
+        using var next = System.Diagnostics.Process.Start(Path.Combine(AppContext.BaseDirectory, "WinPub.exe"));
+        // Only the active window hears the gamepad, so this one stays until it can hand the focus over.
+        AllowSetForegroundWindow(next.Id);
+        next.WaitForInputIdle(10000);
         Current.Shutdown();
     }
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    private static partial int AllowSetForegroundWindow(int process);
 
     public static string DataFile(string name) => Path.Combine(Data, name);
 
