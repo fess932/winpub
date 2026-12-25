@@ -301,7 +301,9 @@ var tests = new (string Name, Func<Task> Body)[]
     }),
     ("player: going back to the first audio track is remembered", () => WithMpv(async player =>
     {
-        var play = player.Play(Test(60) with { Url = "av://lavfi:testsrc=duration=60:size=64x64:rate=10[out0];sine=duration=60[out1];sine=duration=60[out2]" });
+        // Separate sources: with several outputs in one, a busy mpv sometimes takes a track change for the end.
+        player.ExtraArgs.AddRange(["--audio-file=av://lavfi:sine=duration=60", "--audio-file=av://lavfi:sine=duration=60"]);
+        var play = player.Play(Test(60));
         await Until(() => player.Time > 0.1);
         Equal(null, player.Audio);
         await player.Send("set_property", "aid", 2);

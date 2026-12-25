@@ -214,6 +214,11 @@ public partial class MainWindow : Window
             FocusPage();
             return;
         }
+        if (direction == FocusNavigationDirection.Up && ScrollOf(from) is { VerticalOffset: > 0 } above && IsTopmost(from, above))
+        {
+            above.ScrollToTop();
+            return;
+        }
         if (from.PredictFocus(direction) is not FrameworkElement to)
         {
             // Nothing left to focus, but there may be more text to read.
@@ -228,8 +233,16 @@ public partial class MainWindow : Window
             to = section ?? to;
         }
         to.Focus();
+        // Above the topmost button there is still a title to see.
+        if (direction == FocusNavigationDirection.Up && ScrollOf(to) is { } scroll && IsTopmost(to, scroll)) scroll.ScrollToTop();
         // Cards ask for a little air, so that the next row peeks out.
-        to.BringIntoView(new Rect(0, -24, to.ActualWidth, to.ActualHeight + 48));
+        else to.BringIntoView(new Rect(0, -24, to.ActualWidth, to.ActualHeight + 48));
+    }
+
+    static bool IsTopmost(FrameworkElement element, ScrollViewer scroll)
+    {
+        var top = element.TranslatePoint(new(), scroll).Y;
+        return !Find<Button>(scroll).Any(b => b.IsVisible && b.TranslatePoint(new(0, b.ActualHeight), scroll).Y <= top);
     }
 
     static ScrollViewer? ScrollOf(DependencyObject? element)
