@@ -24,7 +24,7 @@ public class Player(string mpv, string? logFile = null)
     NamedPipeClientStream? pipe;
     double lastTick;
     bool subShown;
-    int? firstAudio;
+    bool audioKnown;
 
     public int ProcessId { get; private set; }
     public double Time { get; private set; }
@@ -42,7 +42,7 @@ public class Player(string mpv, string? logFile = null)
     public async Task<PlayResult> Play(PlayRequest request, CancellationToken stop = default)
     {
         (Time, Duration, Volume, Audio, Sub, lastTick) = (request.Start, 0, request.Volume, request.Audio, request.Sub, request.Start);
-        (subShown, firstAudio) = (false, null);
+        (subShown, audioKnown) = (false, false);
         var name = $"winpub-{Guid.NewGuid():N}";
         var address = OperatingSystem.IsWindows() ? $@"\\.\pipe\{name}" : $"/tmp/{name}";
         var info = new ProcessStartInfo(mpv) { UseShellExecute = false };
@@ -72,7 +72,7 @@ public class Player(string mpv, string? logFile = null)
             using var connection = new NamedPipeClientStream(".", OperatingSystem.IsWindows() ? name : address, PipeDirection.InOut, PipeOptions.Asynchronous);
             await Connect(connection, process);
             pipe = connection;
-            using var stopping = stop.Register(() => _ = Send("quit")); // runs at once if already cancelled
+            using var stopping = stop.Register(() => _ = Quit(process)); // runs at once if already cancelled
             string[] observed = ["time-pos", "duration", "volume", "aid", "sid"];
             for (var i = 0; i < observed.Length; i++) await Send("observe_property", i + 1, observed[i]);
 
@@ -153,6 +153,21 @@ public class Player(string mpv, string? logFile = null)
         }
     }
 
+    /// <summary>Asks mpv to close, and makes it if it hangs: otherwise the app could not be closed either.</summary>
+    async Task Quit(Process process)
+    {
+        _ = Send("quit");
+        await Task.Delay(5000);
+        try
+        {
+            if (!process.HasExited) process.Kill();
+        }
+        catch (InvalidOperationException)
+        {
+            // it closed in time and is already disposed
+        }
+    }
+
     static async Task Connect(NamedPipeClientStream connection, Process process)
     {
         for (var i = 0; ; i++)
@@ -190,8 +205,8 @@ public class Player(string mpv, string? logFile = null)
             case "volume" when number is { } volume: Volume = volume; break;
             // Only a changed track is a choice; the first number is what mpv picked itself.
             case "aid" when number is { } audio:
-                firstAudio ??= (int)audio;
-                if (audio != firstAudio) Audio = (int)audio;
+                if (audioKnown) Audio = (int)audio;
+                audioKnown = true;
                 break;
             // "Off" counts only after subtitles were on: an episode may simply lack the remembered ones.
             case "sid" when subsReady && (number != null || subShown): (Sub, subShown) = ((int?)number, true); break;

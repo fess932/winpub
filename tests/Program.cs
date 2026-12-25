@@ -143,6 +143,44 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal(0, state.Positions.Count);
         Equal(1, server.Calls("watching/toggle?id=5&video=3&season=1&status=1"));
     }),
+    ("a block page does not delete positions, and a late retry does not win", async () =>
+    {
+        using var server = new FakeServer { Forbidden = 1 };
+        var (api, state) = server.Client(dir);
+        state.Positions["x"] = new(5, 1, 3, 100, 1000, false);
+        await api.SendPositions();
+        Equal(1, state.Positions.Count);
+        server.Broken = true;
+        var old = api.SendPositions();
+        state.Positions["x"] = new(5, 1, 3, 950, 1000, false);
+        var last = api.SendPositions();
+        server.Broken = false;
+        await Task.WhenAll(old, last);
+        Equal(true, server.Log.Last(c => c.Contains("marktime")).EndsWith("time=950"));
+        Equal(0, state.Positions.Count);
+    }),
+    ("player: going back to the first audio track is remembered", () => WithMpv(async player =>
+    {
+        var play = player.Play(Test(60) with { Url = "av://lavfi:testsrc=duration=60:size=64x64:rate=10[out0];sine=duration=60[out1];sine=duration=60[out2]" });
+        await Until(() => player.Time > 0.1);
+        Equal(null, player.Audio);
+        await player.Send("set_property", "aid", 2);
+        await Until(() => player.Audio == 2);
+        await player.Send("set_property", "aid", 1);
+        await Until(() => player.Audio == 1);
+        await player.Send("quit");
+        await play;
+    })),
+    ("player: a hung mpv is killed", () => WithMpv(async player =>
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var stop = new CancellationTokenSource();
+        var play = player.Play(Test(60), stop.Token);
+        await Until(() => player.Time > 0.1);
+        Process.Start("kill", ["-STOP", $"{player.ProcessId}"]).WaitForExit();
+        stop.Cancel();
+        Equal(End.Failed, (await play).End);
+    })),
     ("player: resume, control, tracks, end", () => WithMpv(async player =>
     {
         var ticks = 0;

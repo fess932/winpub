@@ -50,7 +50,7 @@ public class Api
         AutomaticDecompression = DecompressionMethods.All,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
     }) { Timeout = TimeSpan.FromSeconds(30) };
-    readonly SemaphoreSlim refreshing = new(1);
+    readonly SemaphoreSlim refreshing = new(1), sending = new(1);
     readonly Dictionary<string, (DateTime Time, JsonNode Data)> cache = [];
 
     public Gate Gate { get; }
@@ -290,25 +290,35 @@ public class Api
     /// <summary>Sends saved positions; the ones that fail stay saved for the next try.</summary>
     public async Task SendPositions()
     {
-        foreach (var (key, p) in state.Positions.ToList())
+        // One sender at a time: a slow retry must not put an old position over a newer one.
+        await sending.WaitAsync();
+        try
         {
-            var target = $"id={p.Id}&video={p.Video}" + (p.Season > 0 ? $"&season={p.Season}" : "");
-            try
+            foreach (var key in state.Positions.Keys.ToList())
             {
-                await Get($"watching/marktime?{target}&time={p.Time}");
-                if (p.Watched) await Get($"watching/toggle?{target}&status=1");
+                if (!state.Positions.TryGetValue(key, out var p)) continue;
+                var target = $"id={p.Id}&video={p.Video}" + (p.Season > 0 ? $"&season={p.Season}" : "");
+                try
+                {
+                    await Get($"watching/marktime?{target}&time={p.Time}");
+                    if (p.Watched) await Get($"watching/toggle?{target}&status=1");
+                }
+                catch (ApiException e) when (e.Status == 404)
+                {
+                    // the title is gone from the site: this position will never be accepted
+                }
+                catch (ApiException e) when (e.Status != 0)
+                {
+                    continue;
+                }
+                // The film may have moved on while the request was in flight.
+                if (state.Positions.GetValueOrDefault(key) == p) state.Positions.Remove(key);
+                state.Save();
             }
-            catch (ApiException e) when (e.Status >= 500)
-            {
-                continue;
-            }
-            catch (ApiException e) when (e.Status is >= 400 and not 429)
-            {
-                // the title is gone from the site: this position will never be accepted
-            }
-            // The film may have moved on while the request was in flight.
-            if (state.Positions.GetValueOrDefault(key) == p) state.Positions.Remove(key);
-            state.Save();
+        }
+        finally
+        {
+            sending.Release();
         }
     }
 

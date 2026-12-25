@@ -48,6 +48,9 @@ public partial class MainWindow
                 if (result.Duration > 0) state.Tracks[$"{item.Id}"] = new(player.Audio, player.Sub);
                 SavePosition(current);
                 SendPositions();
+                // The list keeps up, so that going back to this episode continues where it stopped.
+                var index = item.Videos.IndexOf(current);
+                if (result.Duration > 0) item.Videos[index] = current = current with { Time = (int)result.Time, Duration = (int)result.Duration };
                 if (result.End == End.Failed)
                 {
                     App.Log($"mpv: {result.Error}");
@@ -59,7 +62,7 @@ public partial class MainWindow
                     continue;
                 }
                 var step = result.End == End.Finished ? 1 : skip;
-                var next = step == 0 ? null : item.Videos.ElementAtOrDefault(item.Videos.IndexOf(current) + step);
+                var next = step == 0 ? null : item.Videos.ElementAtOrDefault(index + step);
                 if (next == null || ct.IsCancellationRequested) break;
                 current = next;
                 start = next.Resume;
@@ -125,9 +128,9 @@ public partial class MainWindow
 
     void Skip(int step)
     {
-        if (playing is not { } p || p.Item.Videos.ElementAtOrDefault(p.Item.Videos.IndexOf(p.Video) + step) == null) return;
+        if (playing is not { } p || player is not { Duration: > 0 } || p.Item.Videos.ElementAtOrDefault(p.Item.Videos.IndexOf(p.Video) + step) == null) return;
         skip = step;
-        _ = player!.Send("quit");
+        _ = player.Send("quit");
     }
 
     /// <summary>Closing the window stops the film first, so that its position is saved.</summary>

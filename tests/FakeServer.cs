@@ -14,6 +14,8 @@ class FakeServer : IDisposable
     public int Refreshes;
     public int RefreshStatus = 200;
     public bool Broken;
+    public int Forbidden;
+    public List<string> Log => calls;
 
     public FakeServer()
     {
@@ -64,6 +66,7 @@ class FakeServer : IDisposable
         }
         path = path["/v1/".Length..];
         lock (calls) calls.Add(path);
+        if (Forbidden > 0 && Forbidden-- > 0) return (403, "blocked");
         if (Broken) return (500, "oops");
         if (auth == "Bearer old") return (401, """{"status":401}""");
         if (path.StartsWith("device/9/settings")) settings = form.Contains("support4k=1");

@@ -32,11 +32,11 @@ public partial class MainWindow
         var picture = new DrawingVisual();
         using (var dc = picture.RenderOpen())
         {
-            var all = new Rect(0, 0, view.ActualWidth, view.ActualHeight);
+            var all = new Rect(0, 0, view.ActualWidth * Zoom, view.ActualHeight * Zoom);
             dc.DrawRectangle(Background, null, all);
             dc.DrawRectangle(new VisualBrush(view) { Viewbox = all, ViewboxUnits = BrushMappingMode.Absolute }, null, all);
         }
-        var bitmap = new RenderTargetBitmap((int)view.ActualWidth, (int)view.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap((int)(view.ActualWidth * Zoom), (int)(view.ActualHeight * Zoom), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(picture);
         var png = new PngBitmapEncoder { Frames = { BitmapFrame.Create(bitmap) } };
         using var file = File.Create(App.DataFile($"{name}.png"));
