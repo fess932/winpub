@@ -87,7 +87,8 @@ public partial class MainWindow : Window
 
         PreviewKeyDown += OnKey;
         gamepad.Pressed += OnPad;
-        gamepad.Released += ReleasePlayer;
+        gamepad.Released += OnPadReleased;
+        hold.Tick += (_, _) => AddHeld();
         gamepad.Changed += ShowHint;
         SourceInitialized += (_, _) =>
         {
@@ -256,6 +257,7 @@ public partial class MainWindow : Window
             case Key.Escape or Key.BrowserBack: GoBack(); break;
             case Key.Back when text == null && !IsSearching: GoBack(); break;
             case Key.W when text == null && !IsSearching: MarkWatched(); break;
+            case Key.E when text == null && !IsSearching: WatchLater(); break;
             case Key.F11: SetFullscreen(!state.Fullscreen); break;
             default: return;
         }
@@ -278,7 +280,16 @@ public partial class MainWindow : Window
         if (pressed.HasFlag(Pad.Right)) Move(FocusNavigationDirection.Right);
         if (pressed.HasFlag(Pad.LB)) StepSection(-1);
         if (pressed.HasFlag(Pad.RB)) StepSection(1);
-        if (pressed.HasFlag(Pad.A) && Keyboard.FocusedElement is Button button) Click(button);
+        if (pressed.HasFlag(Pad.A) && Keyboard.FocusedElement is Button button)
+        {
+            // Something to watch can also be put aside with a long press, so a short one counts when it ends.
+            if (button.DataContext is Card)
+            {
+                held = button;
+                hold.Start();
+            }
+            else Click(button);
+        }
         if (pressed.HasFlag(Pad.B)) GoBack();
         if (pressed.HasFlag(Pad.X))
         {
@@ -286,6 +297,30 @@ public partial class MainWindow : Window
             else MarkWatched();
         }
         if (pressed.HasFlag(Pad.Y) && side.IsVisible && !IsSearching) Click((Button)nav.Children[0]);
+    }
+
+    readonly DispatcherTimer hold = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    Button? held;
+
+    void OnPadReleased(Pad released)
+    {
+        ReleasePlayer(released);
+        if (!released.HasFlag(Pad.A) || !hold.IsEnabled) return;
+        hold.Stop();
+        if (player == null && held == Keyboard.FocusedElement) Click(held!);
+    }
+
+    void AddHeld()
+    {
+        hold.Stop();
+        if (player == null && held == Keyboard.FocusedElement) WatchLater();
+    }
+
+    /// <summary>Puts the focused film into the bookmarks for later, or takes it out.</summary>
+    void WatchLater()
+    {
+        if (Keyboard.FocusedElement is not Button { DataContext: Card card }) return;
+        Run(async () => Toast(await api.ToggleLater(card.Id) ? $"Добавлено в «{Api.WatchLater}»: {card.Title}" : $"Убрано из «{Api.WatchLater}»: {card.Title}"));
     }
 
     void StepSection(int step)
@@ -304,8 +339,8 @@ public partial class MainWindow : Window
     {
         var canMark = pages.TryPeek(out var page) && page.Mark != null;
         hint.Text = gamepad.Connected
-            ? "A  выбрать     B  назад     " + (canMark ? "X  просмотрено     " : "") + "Y  поиск     LB / RB  разделы"
-            : "Стрелки  перемещение     Enter  выбрать     Esc  назад     " + (canMark ? "W  просмотрено     " : "") + "F11  на весь экран";
+            ? "A  выбрать, удерживать: буду смотреть     B  назад     " + (canMark ? "X  просмотрено     " : "") + "Y  поиск     LB / RB  разделы"
+            : "Стрелки  перемещение     Enter  выбрать     E  буду смотреть     Esc  назад     " + (canMark ? "W  просмотрено     " : "") + "F11  на весь экран";
     }
 
     void SetFullscreen(bool on)

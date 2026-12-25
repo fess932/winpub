@@ -25,7 +25,7 @@ public partial class MainWindow
                 var pad = Enum.Parse<Pad>(step.Replace("hold:", ""));
                 OnPad(pad, test: true);
                 if (step.StartsWith("hold:")) await Task.Delay(600);
-                ReleasePlayer(pad);
+                OnPadReleased(pad);
             }
             await Task.Delay(120);
             App.Log($"ui {step}: {(Keyboard.FocusedElement as FrameworkElement)?.GetType().Name} {System.Windows.Automation.AutomationProperties.GetName(Keyboard.FocusedElement as DependencyObject ?? this)}{(Keyboard.FocusedElement as System.Windows.Controls.Button)?.Content as string}");

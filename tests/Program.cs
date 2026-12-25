@@ -230,6 +230,16 @@ var tests = new (string Name, Func<Task> Body)[]
         await api.SendPositions(); // already unmarked: flipped there and back
         Equal(0, server.Watched);
     }),
+    ("watch later: makes the folder once, adds, removes", async () =>
+    {
+        using var server = new FakeServer();
+        var (api, _) = server.Client(dir);
+        Equal(true, await api.ToggleLater(5));
+        Equal(true, server.Later);
+        Equal(false, await api.ToggleLater(5));
+        Equal(false, server.Later);
+        Equal(1, server.Calls("bookmarks/create"));
+    }),
     ("fresh links: the small request, else the whole item", async () =>
     {
         using var server = new FakeServer();

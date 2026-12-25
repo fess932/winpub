@@ -147,7 +147,11 @@ public class Api
     public Task<(JsonNode Data, DateTime Loaded)?> GetStored(string path) => Task.Run<(JsonNode, DateTime)?>(() =>
         cache.Read(path) is { } file && Parse(System.Text.Encoding.UTF8.GetString(file.Data)) is { } data ? (data, file.Written) : null);
 
-    public void CleanCache() => cache.DeleteOld();
+    public void CleanCache()
+    {
+        cache.DeleteOld();
+        new DiskCache(Path.Combine(state.Folder, "posters")).Clear(); // where versions up to 1.0.1 kept them
+    }
 
     async Task<JsonNode> Send(HttpMethod method, string path, Dictionary<string, string>? form, CancellationToken ct, bool store = false)
     {
@@ -245,6 +249,27 @@ public class Api
             .Concat(state.Positions.Values.Select(p => (p.Id, Time: (p.Saved - DateTime.UnixEpoch).TotalSeconds)))
             .GroupBy(h => h.Id).ToDictionary(g => g.Key, g => g.Max(h => h.Time));
         return new([.. Cards(answers[0]!).Concat(Cards(answers[1]!)).OrderByDescending(c => seen.GetValueOrDefault(c.Id))], false);
+    }
+
+    public const string WatchLater = "Буду смотреть";
+
+    /// <summary>
+    /// Puts a film or a serial into the bookmark folder for later, or takes it out. True when it is in now.
+    /// The site's own watchlist takes only serials.
+    /// </summary>
+    public async Task<bool> ToggleLater(int id)
+    {
+        var folder = Later((await Get("bookmarks", store: true))["items"]);
+        if (folder == 0)
+        {
+            await Send(HttpMethod.Post, "bookmarks/create", new() { ["title"] = WatchLater }, default);
+            folder = Later((await Get("bookmarks", store: true))["items"]);
+        }
+        var added = Later((await Get($"bookmarks/get-item-folders?item={id}"))["folders"]) == 0;
+        await Send(HttpMethod.Post, added ? "bookmarks/add" : "bookmarks/remove-item", new() { ["item"] = $"{id}", ["folder"] = $"{folder}" }, default);
+        return added;
+
+        static int Later(JsonNode? folders) => Int(Array(folders).FirstOrDefault(f => Str(f["title"]) == WatchLater)?["id"]);
     }
 
     static List<Card> Cards(JsonNode r) => [.. Array(r["items"]).Select(i => new Card(

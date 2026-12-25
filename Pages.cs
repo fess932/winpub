@@ -489,7 +489,7 @@ public partial class MainWindow
             var actions = new WrapPanel();
             var resume = next.Resume > 0;
             var label = item.Videos.Count > 1 ? $"{(resume ? "Продолжить" : "Смотреть")} {EpisodeName(next)}" : resume ? "Продолжить" : "Смотреть";
-            var play = new Button { Content = resume ? $"{label} с {Clock(next.Resume)}" : label, Uid = "play", Tag = "on", FontSize = 22, Padding = new(28, 12, 28, 12) };
+            var play = new Button { Content = resume ? $"{label} с {Clock(next.Resume)}" : label, Uid = "play", Tag = "on", DataContext = new Card(item.Id, item.Title, "", null), FontSize = 22, Padding = new(28, 12, 28, 12) };
             play.Click += (_, _) => Run(() => Watch(update, next));
             actions.Children.Add(play);
             if (resume)

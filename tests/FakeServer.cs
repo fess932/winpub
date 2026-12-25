@@ -16,7 +16,7 @@ class FakeServer : IDisposable
     public int Refreshes;
     public int RefreshStatus = 200;
     public int Time = 100, Watched;
-    public bool NewEpisode, NoLinks;
+    public bool NewEpisode, NoLinks, Folder, Later;
     public bool Broken;
     public int Forbidden;
     public List<string> Log => calls;
@@ -62,6 +62,12 @@ class FakeServer : IDisposable
         }
     }
 
+    static string Set(ref bool field, bool value)
+    {
+        field = value;
+        return "{}";
+    }
+
     (int, string) Answer(string path, string form, string? auth)
     {
         if (path == "/oauth2/device" && form.Contains("device_code"))
@@ -86,6 +92,11 @@ class FakeServer : IDisposable
         {
             "device/info" => (200, $$$$"""{"device":{"id":9,"settings":{"supportHevc":{"value":{{{{on}}}}},"supportHdr":{"value":{{{{on}}}}},"support4k":{"value":"{{{{on}}}}"} } } }"""),
             "history?perpage=50" => (200, """{"history":[{"last_seen":200,"item":{"id":2}},{"last_seen":100,"item":{"id":1}},{"last_seen":"50","item":{"id":2}}]}"""),
+            "bookmarks" => (200, Folder ? """{"items":[{"id":"3","title":"Другое"},{"id":4,"title":"Буду смотреть"}]}""" : """{"items":[{"id":"3","title":"Другое"}]}"""),
+            "bookmarks/create" => (200, Set(ref Folder, true)),
+            "bookmarks/get-item-folders?item=5" => (200, Later ? """{"folders":[{"id":4,"title":"Буду смотреть"}]}""" : """{"folders":[]}"""),
+            "bookmarks/add" when form == "item=5&folder=4" => (200, Set(ref Later, true)),
+            "bookmarks/remove-item" when form == "item=5&folder=4" => (200, Set(ref Later, false)),
             "release" => (200, $$$"""
                 {"tag_name":"v1.10.0","body":"notes","assets":[{"name":"WinPub.zip","browser_download_url":"{{{url}}}/app.zip","digest":"sha256:{{{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zip)).ToLower()}}}"}]}
                 """),
