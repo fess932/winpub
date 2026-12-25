@@ -27,7 +27,7 @@ public partial class MainWindow
         header.TextAlignment = TextAlignment.Center;
         var page = new Page(new StackPanel
         {
-            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 720,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 900,
             Children = { header, where, code, status },
         });
         Push(page);
@@ -180,7 +180,7 @@ public partial class MainWindow
                 Children =
                 {
                     new TextBlock { Text = card.Title, FontSize = 16, MaxHeight = 44, TextTrimming = TextTrimming.CharacterEllipsis },
-                    new TextBlock { Text = card.Subtitle, FontSize = 14, Foreground = Brush("Muted"), Margin = new(0, 2, 0, 0) },
+                    new TextBlock { Text = card.Subtitle, FontSize = 15, Foreground = Brush("Muted"), Margin = new(0, 2, 0, 0) },
                 },
             },
         };
@@ -195,7 +195,7 @@ public partial class MainWindow
         if (string.IsNullOrEmpty(url)) return;
         try
         {
-            var pixels = (int)(width * VisualTreeHelper.GetDpi(this).DpiScaleX);
+            var pixels = (int)(width * VisualTreeHelper.GetDpi(this).DpiScaleX * Zoom);
             target.Background = await Task.Run(async () =>
             {
                 // Fetched first: an image belongs to the thread that creates it, and await may change threads.

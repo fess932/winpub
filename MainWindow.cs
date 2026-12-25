@@ -26,7 +26,7 @@ public partial class MainWindow : Window
     readonly StackPanel nav = new() { Margin = new(16, 24, 16, 16) };
     readonly Border side;
     readonly ContentControl host = new() { Focusable = false };
-    readonly TextBlock hint = new() { FontSize = 15, Margin = new(32, 8, 32, 12) };
+    readonly TextBlock hint = new() { FontSize = 16, Margin = new(32, 8, 32, 12) };
     readonly TextBlock toastText = new() { FontSize = 19 };
     readonly Border toast;
     readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromSeconds(5) };
@@ -66,6 +66,7 @@ public partial class MainWindow : Window
         root.Children.Add(side);
         root.Children.Add(main);
         Content = new Grid { Children = { root, toast } };
+        SizeChanged += (_, _) => ((Grid)Content).LayoutTransform = new ScaleTransform(Zoom, Zoom);
 
         AddSection("Поиск", SearchPage);
         AddSection("Продолжить", WatchingPage);
@@ -91,6 +92,9 @@ public partial class MainWindow : Window
         Closing += OnClosing;
         ShowHint();
     }
+
+    /// <summary>The layout is drawn for 1440 units across and grows with the screen, so a TV is readable from a sofa.</summary>
+    double Zoom => Math.Clamp(ActualWidth / 1440, 1, 4);
 
     void Start()
     {

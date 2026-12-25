@@ -5,7 +5,7 @@
     <SolidColorBrush x:Key="Side" Color="#16191D"/>
     <SolidColorBrush x:Key="Surface" Color="#23282E"/>
     <SolidColorBrush x:Key="Text" Color="#F2F4F6"/>
-    <SolidColorBrush x:Key="Muted" Color="#A3ACB6"/>
+    <SolidColorBrush x:Key="Muted" Color="#B8BEC5"/>
     <SolidColorBrush x:Key="Accent" Color="#4CB878"/>
     <SolidColorBrush x:Key="OnAccent" Color="#07130C"/>
 
@@ -18,7 +18,7 @@
       <Setter Property="Foreground" Value="{StaticResource Text}"/>
       <Setter Property="Background" Value="{StaticResource Surface}"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="3"/>
+      <Setter Property="BorderThickness" Value="4"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Style.Triggers>
@@ -65,7 +65,7 @@
             <StackPanel>
               <Border CornerRadius="12" Height="288" Background="{StaticResource Surface}"
                       BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-                <Border CornerRadius="9" Background="{TemplateBinding Background}"/>
+                <Border CornerRadius="8" Background="{TemplateBinding Background}"/>
               </Border>
               <ContentPresenter Margin="4,8,4,0"/>
             </StackPanel>
@@ -84,7 +84,7 @@
         <Setter.Value>
           <ControlTemplate TargetType="TextBox">
             <Border CornerRadius="10" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="3" Padding="12,8">
+                    BorderThickness="4" Padding="12,8">
               <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
             </Border>
           </ControlTemplate>
