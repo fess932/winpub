@@ -51,7 +51,8 @@ public partial class MainWindow
                 ct.ThrowIfCancellationRequested();
                 playing = (item, current);
                 skip = 0;
-                var result = await player.Play(new(url, item.Title, start, bandwidth, state.Volume, tracks?.Audio, tracks?.Sub, subs, new(subtitle, item.Info, item.Plot, gamepad.Connected)), ct);
+                var result = await player.Play(new(url, item.Title, start, bandwidth, state.Volume, tracks?.Audio, tracks?.Sub, subs, new(subtitle, item.Info, item.Plot, gamepad.Connected),
+                    state.BetterPicture, state.SoftwareDecoding), ct);
 
                 state.Volume = player.Volume;
                 if (result.Duration > 0) state.Tracks[$"{item.Id}"] = new(player.Audio, player.Sub);

@@ -338,7 +338,7 @@ var tests = new (string Name, Func<Task> Body)[]
         player.Progress += () => ticks++;
         var sub = Path.Combine(dir, "a.srt");
         File.WriteAllText(sub, "1\n00:00:00,000 --> 00:01:00,000\nhi\n");
-        var play = player.Play(Test(60) with { Start = 20, Volume = 55, Sub = 2, Subs = [(sub, "rus"), (sub, "eng")] });
+        var play = player.Play(Test(60) with { BetterPicture = true, SoftwareDecoding = true, Start = 20, Volume = 55, Sub = 2, Subs = [(sub, "rus"), (sub, "eng")] });
         await Until(() => player.Time > 20.2 && player.Sub == 2);
         await player.Send("osd-msg-bar", "seek", 15);
         await Until(() => player.Time > 35);

@@ -15,6 +15,12 @@ public class State
     public int Requests { get; set; } = 1;
     /// <summary>Widest picture to play; 0 means the best available.</summary>
     public int MaxWidth { get; set; }
+
+    /// <summary>Better scaling, no halos around edges, no steps in dark gradients. Costs some work for the video card.</summary>
+    public bool BetterPicture { get; set; } = true;
+
+    /// <summary>Decodes on the processor: slower, but free of the video driver's bugs.</summary>
+    public bool SoftwareDecoding { get; set; }
     public bool Fullscreen { get; set; }
     public double Volume { get; set; } = 100;
     public Dictionary<string, Position> Positions { get; set; } = [];

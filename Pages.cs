@@ -565,9 +565,11 @@ public partial class MainWindow
         var body = new StackPanel { Margin = new(32, 32, 32, 24), MaxWidth = 900, HorizontalAlignment = HorizontalAlignment.Left };
         body.Children.Add(Header("Настройки"));
         Choice("Максимальное качество", [("Лучшее", 0), ("1080p", 1920), ("720p", 1280), ("480p", 854)], state.MaxWidth, v => state.MaxWidth = v);
+        Choice("Картинка", [("Улучшенная", true), ("Обычная", false)], state.BetterPicture, v => state.BetterPicture = v);
+        Choice("Декодирование видео", [("Видеокарта", false), ("Процессор", true)], state.SoftwareDecoding, v => state.SoftwareDecoding = v);
         Choice("Одновременных запросов", [("1", 1), ("2", 2), ("4", 4), ("8", 8)], state.Requests, v => api.Gate.Max = state.Requests = v);
         Choice("Окно", [("Обычное", false), ("На весь экран", true)], state.Fullscreen, SetFullscreen);
-        body.Children.Add(Message("HDR идёт на экран напрямую, если в Windows включён режим HDR (Win + Alt + B)."));
+        body.Children.Add(Message("HDR идёт на экран напрямую, если в Windows включён режим HDR (Win + Alt + B). Если видео дёргается, поставь обычную картинку. Если на нём битые пиксели, попробуй процессор."));
         var logout = new Button { Content = "Выйти из аккаунта", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 24, 0, 0) };
         logout.Click += (_, _) => { api.Logout(); ShowActivation(); };
         body.Children.Add(logout);

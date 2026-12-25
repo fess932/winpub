@@ -7,7 +7,8 @@ using System.Text.Json.Nodes;
 namespace WinPub;
 
 public record PlayRequest(string Url, string Title, double Start, long? Bandwidth, double Volume,
-    int? Audio, int? Sub, List<(string Url, string Lang)> Subs, About? About = null);
+    int? Audio, int? Sub, List<(string Url, string Lang)> Subs, About? About = null,
+    bool BetterPicture = false, bool SoftwareDecoding = false);
 
 /// <summary>What the player shows about the film.</summary>
 public record About(string Subtitle, string Info, string Plot, bool Gamepad);
@@ -76,7 +77,8 @@ public class Player(string mpv, string? logFile = null)
             "--no-config", "--fs", "--force-window=immediate", $"--input-ipc-server={address}",
             // HDR10 goes to the display as is when Windows is in HDR mode, and is tone mapped when it is not.
             "--vo=gpu-next", "--target-colorspace-hint=auto", "--target-colorspace-hint-mode=source",
-            "--hwdec=auto-safe",
+            $"--hwdec={(request.SoftwareDecoding ? "no" : "auto-safe")}",
+            .. request.BetterPicture ? ["--profile=high-quality", "--dscale-antiring=0.6", "--cscale-antiring=0.6", "--deband=yes"] : Array.Empty<string>(),
             "--cache=yes", "--demuxer-max-bytes=600MiB", "--demuxer-max-back-bytes=200MiB",
             "--network-timeout=30", "--demuxer-lavf-o=seg_max_retry=5",
             $"--hls-bitrate={request.Bandwidth?.ToString() ?? "max"}",
