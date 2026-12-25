@@ -1,0 +1,90 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace WinPub;
+
+/// <summary>A position kino.pub has not confirmed yet.</summary>
+public record Pending(int Id, int Season, int Video, int Time, int Duration, bool Watched);
+
+public record Tracks(int? Audio, int? Sub);
+
+public class State
+{
+    public string? Access { get; set; }
+    public string? Refresh { get; set; }
+    public int Requests { get; set; } = 1;
+    /// <summary>Widest picture to play; 0 means the best available.</summary>
+    public int MaxWidth { get; set; }
+    public double Volume { get; set; } = 100;
+    public Dictionary<string, Pending> Positions { get; set; } = [];
+    public Dictionary<string, Tracks> Tracks { get; set; } = [];
+    public List<string> Searches { get; set; } = [];
+
+    string path = "";
+
+    public static string Key(int id, int season, int video) => $"{id}/{season}/{video}";
+
+    public static State Load(string path)
+    {
+        State? state = null;
+        if (File.Exists(path))
+        {
+            try
+            {
+                state = JsonSerializer.Deserialize<State>(File.ReadAllText(path));
+            }
+            catch (JsonException)
+            {
+                File.Move(path, path + ".bad", true);
+            }
+        }
+        state ??= new State();
+        state.path = path;
+        state.Access = Unprotect(state.Access);
+        state.Refresh = Unprotect(state.Refresh);
+        return state;
+    }
+
+    /// <summary>Writes to a temporary file first, so a crash never leaves half a file.</summary>
+    public void Save()
+    {
+        lock (this)
+        {
+            var copy = (State)MemberwiseClone();
+            copy.Access = Protect(Access);
+            copy.Refresh = Protect(Refresh);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(copy));
+            File.Move(path + ".tmp", path, true);
+        }
+    }
+
+    public void AddSearch(string query)
+    {
+        Searches.RemoveAll(s => s.Equals(query, StringComparison.OrdinalIgnoreCase));
+        Searches.Insert(0, query);
+        if (Searches.Count > 8) Searches.RemoveRange(8, Searches.Count - 8);
+        Save();
+    }
+
+#if WINDOWS
+    static string? Protect(string? s) => s == null ? null
+        : Convert.ToBase64String(ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(s), null, DataProtectionScope.CurrentUser));
+
+    static string? Unprotect(string? s)
+    {
+        if (s == null) return null;
+        try
+        {
+            return System.Text.Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception e) when (e is CryptographicException or FormatException)
+        {
+            return null; // another Windows user or machine: activate again
+        }
+    }
+#else
+    static string? Protect(string? s) => s;
+    static string? Unprotect(string? s) => s;
+#endif
+}

@@ -1,0 +1,99 @@
+using System.Net;
+using System.Text;
+using WinPub;
+
+/// <summary>Answers like kino.pub, including its habit of mixing strings and numbers.</summary>
+class FakeServer : IDisposable
+{
+    readonly HttpListener listener = new();
+    readonly List<string> calls = [];
+    readonly string url;
+    int polls;
+    bool settings;
+
+    public int Refreshes;
+    public int RefreshStatus = 200;
+    public bool Broken;
+
+    public FakeServer()
+    {
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        url = $"http://localhost:{((IPEndPoint)probe.LocalEndpoint).Port}";
+        probe.Stop();
+        listener.Prefixes.Add(url + "/");
+        listener.Start();
+        _ = Serve();
+    }
+
+    public (Api, State) Client(string dir, string? access = "access1")
+    {
+        var state = State.Load(Path.Combine(dir, Guid.NewGuid().ToString(), "state.json"));
+        (state.Access, state.Refresh) = (access, access == null ? null : "refresh1");
+        return (new Api(state, url) { RetryDelay = TimeSpan.FromMilliseconds(5) }, state);
+    }
+
+    public int Calls(string start) { lock (calls) return calls.Count(c => c.StartsWith(start)); }
+
+    public void Dispose() => listener.Close();
+
+    async Task Serve()
+    {
+        while (listener.IsListening)
+        {
+            HttpListenerContext c;
+            try { c = await listener.GetContextAsync(); }
+            catch (Exception e) when (e is HttpListenerException or ObjectDisposedException) { return; }
+            using var reader = new StreamReader(c.Request.InputStream);
+            var (status, body) = Answer(c.Request.RawUrl!, await reader.ReadToEndAsync(), c.Request.Headers["Authorization"]);
+            c.Response.StatusCode = status;
+            c.Response.Close(Encoding.UTF8.GetBytes(body), false);
+        }
+    }
+
+    (int, string) Answer(string path, string form, string? auth)
+    {
+        if (path == "/oauth2/device" && form.Contains("device_code"))
+            return (200, """{"code":"dev","user_code":"AB123","verification_uri":"https://x/device","interval":"5","expires_in":300}""");
+        if (path == "/oauth2/device")
+            return polls++ == 0 ? (400, """{"error":"authorization_pending"}""") : (200, Tokens(1));
+        if (path == "/oauth2/token")
+        {
+            Refreshes++;
+            return RefreshStatus == 200 ? (200, Tokens(2)) : (RefreshStatus, """{"error":"invalid_refresh_token"}""");
+        }
+        path = path["/v1/".Length..];
+        lock (calls) calls.Add(path);
+        if (Broken) return (500, "oops");
+        if (auth == "Bearer old") return (401, """{"status":401}""");
+        if (path.StartsWith("device/9/settings")) settings = form.Contains("support4k=1");
+        var on = settings ? 1 : 0;
+        const string file = """{"w":W,"quality":"x","url":{"http":"h","hls4":"U"}}""";
+        var files = file.Replace("W", "1920").Replace("U", "full-hd") + "," + file.Replace("W", "3840").Replace("U", "four-k");
+        return path switch
+        {
+            "device/info" => (200, $$$$"""{"device":{"id":9,"settings":{"supportHevc":{"value":{{{{on}}}}},"supportHdr":{"value":{{{{on}}}}},"support4k":{"value":"{{{{on}}}}"} } } }"""),
+            "items/5" => (200, $$$"""
+                {"item":{"id":5,"title":"Сериал","year":2020,"plot":null,"duration":{"average":1000.5},"kinopoisk_rating":7.25,
+                 "seasons":[{"number":1,"episodes":[
+                   {"number":1,"title":"a","duration":1000,"files":[{{{files}}}],"subtitles":[{"lang":"rus","url":"s.srt"},{"lang":"eng","url":null}]},
+                   {"number":3,"title":"c","duration":1000,"files":[]}]},
+                  {"number":2,"episodes":[{"number":1,"title":"d","duration":1000}]}]}}
+                """),
+            "watching?id=5" => (200, """
+                {"item":{"seasons":[{"number":1,"episodes":[{"number":1,"time":1000,"status":1},{"number":3,"time":100,"status":0}]},
+                 {"number":2,"episodes":[{"number":1,"time":0,"status":-1}]}]}}
+                """),
+            "items/404" => (404, "{}"),
+            _ when path.StartsWith("items/fresh") => (200, $$$"""
+                {"items":[{"id":7,"title":"Кот &amp; пёс","year":"2024","quality":2160,"posters":{"medium":"p.jpg"}}],
+                 "pagination":{"total":"2","current":{{{path[^1]}}}}}
+                """),
+            _ when path.StartsWith("watching/serials") => (200, """{"items":[{"id":1,"title":"s","new":"3","total":"10"}]}"""),
+            _ when path.StartsWith("watching/movies") => (200, """{"items":[{"id":2,"title":"m"}]}"""),
+            _ => (200, """{"status":200}"""),
+        };
+    }
+
+    static string Tokens(int n) => $$$"""{"access_token":"access{{{n}}}","refresh_token":"refresh{{{n}}}","expires_in":3600}""";
+}
