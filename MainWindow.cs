@@ -1,0 +1,321 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace WinPub;
+
+/// <summary>A screen. Leaving it cancels its requests.</summary>
+class Page(FrameworkElement view)
+{
+    public FrameworkElement View { get; } = view;
+    public UIElement? Focused { get; set; }
+    public CancellationTokenSource Closed { get; } = new();
+}
+
+/// <summary>The shell: sections on the left, a stack of pages, focus, gamepad and messages.</summary>
+public partial class MainWindow : Window
+{
+    readonly State state;
+    readonly Api api;
+    readonly Stack<Page> pages = new();
+    readonly StackPanel nav = new() { Margin = new(16, 24, 16, 16) };
+    readonly Border side;
+    readonly ContentControl host = new() { Focusable = false };
+    readonly TextBlock hint = new() { FontSize = 15, Margin = new(32, 8, 32, 12) };
+    readonly TextBlock toastText = new() { FontSize = 19 };
+    readonly Border toast;
+    readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    readonly Gamepad gamepad = new();
+
+    Button? section;
+
+    public MainWindow(State state, Api api)
+    {
+        (this.state, this.api) = (state, api);
+        Title = "WinPub";
+        (Width, Height, MinWidth, MinHeight) = (1280, 800, 900, 600);
+        WindowState = WindowState.Maximized;
+        Background = Brush("Back");
+        Foreground = Brush("Text");
+        FontFamily = new("Segoe UI Variable Text, Segoe UI");
+        FontSize = 18;
+        UseLayoutRounding = true;
+
+        hint.Foreground = Brush("Muted");
+        side = new() { Background = Brush("Side"), Width = 236, Child = nav };
+        toast = new()
+        {
+            Child = toastText, Background = Brush("Surface"), CornerRadius = new(12), Padding = new(22, 14, 22, 14), MaxWidth = 760,
+            Margin = new(0, 0, 0, 56), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed,
+        };
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(toastText, System.Windows.Automation.AutomationLiveSetting.Assertive);
+        toastTimer.Tick += (_, _) => { toast.Visibility = Visibility.Collapsed; toastTimer.Stop(); };
+
+        var main = new DockPanel();
+        DockPanel.SetDock(hint, Dock.Bottom);
+        main.Children.Add(hint);
+        main.Children.Add(host);
+        var root = new DockPanel();
+        DockPanel.SetDock(side, Dock.Left);
+        root.Children.Add(side);
+        root.Children.Add(main);
+        Content = new Grid { Children = { root, toast } };
+
+        AddSection("Поиск", SearchPage);
+        AddSection("Продолжить", WatchingPage);
+        AddSection("Фильмы", () => CatalogPage("movie"));
+        AddSection("Сериалы", () => CatalogPage("serial"));
+        AddSection("Документальные", () => CatalogPage("documovie"));
+        AddSection("Докусериалы", () => CatalogPage("docuserial"));
+        AddSection("ТВ-шоу", () => CatalogPage("tvshow"));
+        AddSection("Концерты", () => CatalogPage("concert"));
+        AddSection("Закладки", BookmarksPage);
+        AddSection("Настройки", SettingsPage);
+
+        PreviewKeyDown += OnKey;
+        gamepad.Pressed += OnPad;
+        gamepad.Changed += ShowHint;
+        SourceInitialized += (_, _) =>
+        {
+            var dark = 1;
+            DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref dark, sizeof(int));
+            SetFullscreen(state.Fullscreen);
+        };
+        Loaded += (_, _) => Start();
+        Closing += OnClosing;
+        ShowHint();
+    }
+
+    void Start()
+    {
+        gamepad.Start();
+        if (state.Refresh == null)
+        {
+            ShowActivation();
+            return;
+        }
+        ShowHome();
+        Run(api.SendPositions);
+        Run(() => Task.Run(CleanPosters));
+    }
+
+    void ShowHome()
+    {
+        side.Visibility = Visibility.Visible;
+        Click((Button)nav.Children[1]);
+    }
+
+    // ---- pages ----
+
+    void AddSection(string title, Func<Page> create)
+    {
+        var button = new Button { Content = title, HorizontalContentAlignment = HorizontalAlignment.Left, Background = Brushes.Transparent, Margin = new(0, 0, 0, 4) };
+        button.Click += (_, _) =>
+        {
+            section?.ClearValue(TagProperty);
+            (section = button).Tag = "on";
+            while (pages.Count > 0) pages.Pop().Closed.Cancel();
+            Push(create());
+        };
+        // A local transparent background would beat the style's "on" colour.
+        button.Style = new Style(typeof(Button), (Style)FindResource(typeof(Button)))
+        {
+            Setters = { new Setter(BackgroundProperty, Brushes.Transparent) },
+            Triggers = { new Trigger { Property = TagProperty, Value = "on", Setters = { new Setter(BackgroundProperty, Brush("Accent")) } } },
+        };
+        button.ClearValue(BackgroundProperty);
+        nav.Children.Add(button);
+    }
+
+    void Push(Page page)
+    {
+        if (pages.TryPeek(out var old)) old.Focused = Keyboard.FocusedElement as UIElement;
+        pages.Push(page);
+        host.Content = page.View;
+        FocusPage();
+    }
+
+    /// <summary>Swaps the top page, for example after its data changed.</summary>
+    void Replace(Page page)
+    {
+        if (pages.TryPop(out var old)) old.Closed.Cancel();
+        pages.Push(page);
+        host.Content = page.View;
+        FocusPage();
+    }
+
+    void GoBack()
+    {
+        if (pages.Count < 2)
+        {
+            if (side.IsVisible) section?.Focus();
+            return;
+        }
+        pages.Pop().Closed.Cancel();
+        host.Content = pages.Peek().View;
+        FocusPage();
+    }
+
+    bool IsOpen(Page page) => pages.TryPeek(out var top) && top == page;
+
+    // ---- focus ----
+
+    /// <summary>Once the page is laid out, focuses what was focused on it before, else its first control.</summary>
+    void FocusPage() => Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+    {
+        if (!pages.TryPeek(out var page)) return;
+        if (page.Focused is { IsVisible: true } last && last.Focus()) return;
+        // Cards are the point of a list; the tabs above them are one press away.
+        var first = Find<Button>(page.View).FirstOrDefault(b => b.DataContext is Card) ?? Find<Button>(page.View).FirstOrDefault(b => b.IsVisible && b.IsEnabled);
+        first?.Focus();
+    });
+
+    /// <summary>Focuses a page whose content has just arrived, unless the user went elsewhere meanwhile.</summary>
+    void FocusArrived(Page page)
+    {
+        if (IsOpen(page) && (Keyboard.FocusedElement is not UIElement now || now == this || now == section)) FocusPage();
+    }
+
+    void Move(FocusNavigationDirection direction)
+    {
+        if (Keyboard.FocusedElement is not FrameworkElement from || from == this)
+        {
+            FocusPage();
+            return;
+        }
+        var inNav = nav.IsAncestorOf(from);
+        if (inNav && direction == FocusNavigationDirection.Right)
+        {
+            FocusPage();
+            return;
+        }
+        if (from.PredictFocus(direction) is not FrameworkElement to) return;
+        if (nav.IsAncestorOf(to) != inNav)
+        {
+            if (direction != FocusNavigationDirection.Left) return;
+            pages.Peek().Focused = from;
+            to = section ?? to;
+        }
+        to.Focus();
+        // Cards ask for a little air, so that the next row peeks out.
+        to.BringIntoView(new Rect(0, -24, to.ActualWidth, to.ActualHeight + 48));
+    }
+
+    static void Click(Button button)
+    {
+        if (button.IsEnabled) button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+    }
+
+    // ---- keyboard and gamepad ----
+
+    void OnKey(object sender, KeyEventArgs e)
+    {
+        var text = Keyboard.FocusedElement as TextBox;
+        switch (e.Key)
+        {
+            case Key.Up: Move(FocusNavigationDirection.Up); break;
+            case Key.Down: Move(FocusNavigationDirection.Down); break;
+            case Key.Left when text == null || text.CaretIndex == 0: Move(FocusNavigationDirection.Left); break;
+            case Key.Right when text == null || text.CaretIndex == text.Text.Length: Move(FocusNavigationDirection.Right); break;
+            case Key.Escape or Key.BrowserBack: GoBack(); break;
+            case Key.Back when text == null && !IsSearching: GoBack(); break;
+            case Key.F11: SetFullscreen(!state.Fullscreen); break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    void OnPad(Pad pressed)
+    {
+        if (player != null)
+        {
+            ControlPlayer(pressed);
+            return;
+        }
+        if (!IsActive) return;
+        if (pressed.HasFlag(Pad.Up)) Move(FocusNavigationDirection.Up);
+        if (pressed.HasFlag(Pad.Down)) Move(FocusNavigationDirection.Down);
+        if (pressed.HasFlag(Pad.Left)) Move(FocusNavigationDirection.Left);
+        if (pressed.HasFlag(Pad.Right)) Move(FocusNavigationDirection.Right);
+        if (pressed.HasFlag(Pad.LB)) StepSection(-1);
+        if (pressed.HasFlag(Pad.RB)) StepSection(1);
+        if (pressed.HasFlag(Pad.A) && Keyboard.FocusedElement is Button button) Click(button);
+        if (pressed.HasFlag(Pad.B)) GoBack();
+        if (pressed.HasFlag(Pad.X) && IsSearching) EraseSearch();
+        if (pressed.HasFlag(Pad.Y) && side.IsVisible && !IsSearching) Click((Button)nav.Children[0]);
+    }
+
+    void StepSection(int step)
+    {
+        if (!side.IsVisible || section == null) return;
+        var i = nav.Children.IndexOf(section) + step;
+        if (i >= 0 && i < nav.Children.Count) Click((Button)nav.Children[i]);
+    }
+
+    void ShowHint() => hint.Text = gamepad.Connected
+        ? "A  выбрать     B  назад     Y  поиск     LB / RB  разделы"
+        : "Стрелки  перемещение     Enter  выбрать     Esc  назад     F11  на весь экран";
+
+    void SetFullscreen(bool on)
+    {
+        WindowState = WindowState.Normal; // Windows keeps the taskbar visible without this
+        WindowStyle = on ? WindowStyle.None : WindowStyle.SingleBorderWindow;
+        WindowState = WindowState.Maximized;
+        if (state.Fullscreen == on) return;
+        state.Fullscreen = on;
+        state.Save();
+    }
+
+    // ---- helpers ----
+
+    public void Toast(string message)
+    {
+        toastText.Text = message;
+        toast.Visibility = Visibility.Visible;
+        toastTimer.Stop();
+        toastTimer.Start();
+    }
+
+    /// <summary>Runs work started by a click. Errors become a message, never a crash.</summary>
+    async void Run(Func<Task> work)
+    {
+        try
+        {
+            await work();
+        }
+        catch (OperationCanceledException)
+        {
+            // the page was closed
+        }
+        catch (AuthRequiredException)
+        {
+            if (side.IsVisible || pages.Count == 0) ShowActivation();
+        }
+        catch (Exception e)
+        {
+            App.Log(e);
+            Toast(e is ApiException ? e.Message : $"Ошибка: {e.Message}");
+        }
+    }
+
+    Brush Brush(string key) => (Brush)FindResource(key);
+
+    static IEnumerable<T> Find<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) yield return match;
+            foreach (var deeper in Find<T>(child)) yield return deeper;
+        }
+    }
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+}

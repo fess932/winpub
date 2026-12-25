@@ -217,6 +217,8 @@ public class Api
 
     public async Task<Item> GetItem(int id, CancellationToken ct = default)
     {
+        // Taken before the request: a position sent meanwhile would be missing from both places.
+        var positions = new Dictionary<string, Pending>(state.Positions);
         var i = (await Get($"items/{id}", ct))["item"] ?? throw new ApiException("Такого видео больше нет");
         var seasons = Array(i["seasons"]).ToList();
         var nodes = seasons.Count > 0
@@ -233,7 +235,7 @@ public class Api
         var videos = nodes.Select(n =>
         {
             var w = n.Node["watching"] ?? watching.GetValueOrDefault((n.Season, n.Number));
-            var local = state.Positions.GetValueOrDefault(State.Key(id, n.Season, n.Number));
+            var local = positions.GetValueOrDefault(State.Key(id, n.Season, n.Number));
             return new Video(id, n.Season, n.Number, Title(n.Node), Int(n.Node["duration"]),
                 local?.Time ?? Int(w?["time"]), local?.Watched == true ? 1 : w == null ? -1 : Int(w["status"]), n.Node);
         }).ToList();

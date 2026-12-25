@@ -15,6 +15,7 @@ public class State
     public int Requests { get; set; } = 1;
     /// <summary>Widest picture to play; 0 means the best available.</summary>
     public int MaxWidth { get; set; }
+    public bool Fullscreen { get; set; }
     public double Volume { get; set; } = 100;
     public Dictionary<string, Pending> Positions { get; set; } = [];
     public Dictionary<string, Tracks> Tracks { get; set; } = [];

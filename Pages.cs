@@ -1,0 +1,485 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace WinPub;
+
+public partial class MainWindow
+{
+    TextBox? searchBox;
+
+    bool IsSearching => searchBox is { IsVisible: true };
+
+    // ---- activation ----
+
+    void ShowActivation()
+    {
+        side.Visibility = Visibility.Collapsed;
+        while (pages.Count > 0) pages.Pop().Closed.Cancel();
+        var code = new TextBlock { FontSize = 96, FontWeight = FontWeights.Bold, Foreground = Brush("Accent"), Text = "·····", HorizontalAlignment = HorizontalAlignment.Center };
+        var where = new TextBlock { FontSize = 24, TextAlignment = TextAlignment.Center, Text = "Получаю код…" };
+        var status = new TextBlock { Foreground = Brush("Muted"), TextAlignment = TextAlignment.Center, Margin = new(0, 24, 0, 0) };
+        var page = new Page(new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 720,
+            Children = { Header("Привяжи устройство"), where, code, status },
+        });
+        Push(page);
+        Run(async () =>
+        {
+            var ct = page.Closed.Token;
+            while (true)
+            {
+                try
+                {
+                    var device = await api.GetDeviceCode(ct);
+                    code.Text = device.UserCode;
+                    where.Text = $"Открой {device.Url.Replace("https://", "")} на телефоне или компьютере и введи код:";
+                    status.Text = "Жду подтверждения. Приложение продолжит само.";
+                    for (var left = device.ExpiresIn; left > 0; left -= device.Interval)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(device.Interval), ct);
+                        if (!await api.TryActivate(device, ct)) continue;
+                        ShowHome();
+                        if (!await api.SetUpDevice())
+                            Toast("Не удалось включить 4K и HDR. Включи их для WinPub на сайте: Мои устройства → настройки.");
+                        return;
+                    }
+                }
+                catch (AuthRequiredException)
+                {
+                    // the code has expired: get a new one
+                }
+                catch (Exception e) when (e is ApiException or System.Net.Http.HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+                {
+                    status.Text = "Нет связи с kino.pub, пробую ещё раз…";
+                    await Task.Delay(5000, ct);
+                }
+            }
+        });
+    }
+
+    // ---- lists ----
+
+    Page CatalogPage(string type) => TabsPage(
+        ("Новые", $"items/fresh?type={type}"), ("Популярные", $"items/popular?type={type}"),
+        ("Горячие", $"items/hot?type={type}"), ("Все", $"items?type={type}"));
+
+    Page BookmarksPage()
+    {
+        var body = new DockPanel();
+        var page = new Page(body);
+        Run(async () =>
+        {
+            var folders = Api.Array((await api.Get("bookmarks", page.Closed.Token))["items"])
+                .Select(f => (Api.Str(f["title"]) ?? "", $"bookmarks/{Api.Int(f["id"])}")).ToArray();
+            if (folders.Length == 0) body.Children.Add(Message("Папок с закладками пока нет. Их можно создать на сайте."));
+            else FillTabs(page, body, folders);
+        });
+        return page;
+    }
+
+    Page TabsPage(params (string Title, string Path)[] tabs)
+    {
+        var body = new DockPanel();
+        var page = new Page(body);
+        FillTabs(page, body, tabs);
+        return page;
+    }
+
+    void FillTabs(Page page, DockPanel body, (string Title, string Path)[] tabs)
+    {
+        var bar = new WrapPanel { Margin = new(32, 24, 32, 8) };
+        DockPanel.SetDock(bar, Dock.Top);
+        var content = new ContentControl { Focusable = false };
+        body.Children.Add(bar);
+        body.Children.Add(content);
+        CancellationTokenSource? shown = null;
+        foreach (var (title, path) in tabs)
+        {
+            var tab = new Button { Content = title };
+            tab.Click += (_, _) =>
+            {
+                Choose(bar, tab);
+                shown?.Cancel();
+                shown = CancellationTokenSource.CreateLinkedTokenSource(page.Closed.Token);
+                var ct = shown.Token;
+                content.Content = CardGrid(page, n => api.GetCards(path, n, ct), ct);
+            };
+            bar.Children.Add(tab);
+        }
+        Click((Button)bar.Children[0]);
+    }
+
+    Page WatchingPage()
+    {
+        var body = new DockPanel();
+        var page = new Page(body);
+        body.Children.Add(CardGrid(page, async _ => (await api.GetWatching(page.Closed.Token), false), page.Closed.Token,
+            "Здесь появятся начатые фильмы и сериалы."));
+        return page;
+    }
+
+    /// <summary>Posters that load page after page while the user scrolls.</summary>
+    // shortcut: cards are not virtualized, fine for hundreds; add a virtualizing panel if thousands get slow
+    ScrollViewer CardGrid(Page page, Func<int, Task<(List<Card> Cards, bool More)>> load, CancellationToken ct, string empty = "Здесь пусто.")
+    {
+        var grid = new WrapPanel { Margin = new(32, 24, 14, 24) };
+        var scroll = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var (next, busy) = (1, false);
+        void LoadMore() => Run(async () =>
+        {
+            if (busy || next == 0) return;
+            busy = true;
+            var status = new TextBlock { Text = "Загружаю…", Foreground = Brush("Muted"), Margin = new(4) };
+            grid.Children.Add(status);
+            try
+            {
+                var (cards, more) = await load(next);
+                ct.ThrowIfCancellationRequested();
+                grid.Children.Remove(status);
+                foreach (var card in cards) grid.Children.Add(CardButton(card, ct));
+                next = more && cards.Count > 0 ? next + 1 : 0;
+                if (grid.Children.Count == 0) grid.Children.Add(Message(empty));
+            }
+            catch (ApiException e)
+            {
+                grid.Children.Remove(status);
+                var retry = new Button { Content = "Повторить", VerticalAlignment = VerticalAlignment.Top };
+                retry.Click += (_, _) => { grid.Children.Remove(retry); busy = false; LoadMore(); };
+                grid.Children.Add(retry);
+                Toast(e.Message);
+                return; // still busy: only the button tries again
+            }
+            busy = false;
+            FocusArrived(page);
+        });
+        scroll.ScrollChanged += (_, _) =>
+        {
+            if (scroll.VerticalOffset + scroll.ViewportHeight * 2 > scroll.ExtentHeight) LoadMore();
+        };
+        return scroll;
+    }
+
+    Button CardButton(Card card, CancellationToken ct)
+    {
+        var button = new Button
+        {
+            Style = (Style)FindResource("Card"), DataContext = card, Background = Brushes.Transparent,
+            Content = new StackPanel
+            {
+                Children =
+                {
+                    new TextBlock { Text = card.Title, FontSize = 16, MaxHeight = 44, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = card.Subtitle, FontSize = 14, Foreground = Brush("Muted"), Margin = new(0, 2, 0, 0) },
+                },
+            },
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, card.Title);
+        button.Click += (_, _) => Push(ItemPage(card.Id));
+        LoadPoster(card.Poster, 196, button, ct);
+        return button;
+    }
+
+    async void LoadPoster(string? url, int width, Control target, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(url)) return;
+        try
+        {
+            var pixels = (int)(width * VisualTreeHelper.GetDpi(this).DpiScaleX);
+            target.Background = await Task.Run(async () =>
+            {
+                var image = new BitmapImage();
+                image.BeginInit();
+                image.StreamSource = new MemoryStream(await api.GetImage(url, App.DataFile("posters"), ct));
+                image.DecodePixelWidth = pixels;
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.EndInit();
+                var brush = new ImageBrush(image) { Stretch = Stretch.UniformToFill };
+                brush.Freeze();
+                return brush;
+            }, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // the page was closed
+        }
+        catch (Exception e)
+        {
+            App.Log($"{url}: {e.Message}"); // a card without a poster still works
+        }
+    }
+
+    static void CleanPosters()
+    {
+        var folder = new DirectoryInfo(App.DataFile("posters"));
+        if (!folder.Exists) return;
+        foreach (var file in folder.EnumerateFiles().Where(f => f.CreationTimeUtc < DateTime.UtcNow.AddDays(-30))) file.Delete();
+    }
+
+    // ---- search ----
+
+    Page SearchPage()
+    {
+        var box = searchBox = new TextBox { FontSize = 24 };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Название, актёр или режиссёр");
+        var results = new ContentControl { Focusable = false };
+        var body = new DockPanel();
+        var page = new Page(body);
+        CancellationTokenSource? running = null;
+
+        void Search()
+        {
+            running?.Cancel();
+            running = CancellationTokenSource.CreateLinkedTokenSource(page.Closed.Token);
+            var ct = running.Token;
+            var query = box.Text.Trim();
+            if (query.Length < 2)
+            {
+                results.Content = SearchHistory(box);
+                return;
+            }
+            Run(async () =>
+            {
+                await Task.Delay(400, ct); // the user is still typing
+                results.Content = CardGrid(page, n => api.GetCards($"items/search?q={Api.Q(query)}", n, ct), ct, "Ничего не нашлось.");
+            });
+        }
+        box.TextChanged += (_, _) => Search();
+        // A query is worth remembering once it led somewhere.
+        results.AddHandler(Button.ClickEvent, new RoutedEventHandler((_, e) =>
+        {
+            if ((e.OriginalSource as Button)?.DataContext is Card && box.Text.Trim() is { Length: > 1 } query) state.AddSearch(query);
+        }), true);
+
+        var keys = ScreenKeyboard(box);
+        var left = new StackPanel { Width = 432, Margin = new(32, 24, 0, 24), Children = { box, keys } };
+        DockPanel.SetDock(left, Dock.Left);
+        body.Children.Add(left);
+        body.Children.Add(results);
+        // Typing on a real keyboard works wherever the focus is.
+        body.PreviewTextInput += (_, e) =>
+        {
+            if (e.OriginalSource is TextBox || string.IsNullOrWhiteSpace(e.Text) || char.IsControl(e.Text[0])) return;
+            box.Focus();
+            box.AppendText(e.Text);
+            box.CaretIndex = box.Text.Length;
+            e.Handled = true;
+        };
+        Search();
+        return page;
+    }
+
+    FrameworkElement SearchHistory(TextBox box)
+    {
+        var list = new StackPanel { Margin = new(32, 24, 32, 24) };
+        list.Children.Add(Message(state.Searches.Count > 0 ? "Недавние запросы" : "Введи название, актёра или режиссёра."));
+        foreach (var query in state.Searches)
+        {
+            var button = new Button { Content = query, HorizontalAlignment = HorizontalAlignment.Left };
+            button.Click += (_, _) => { box.Text = query; box.CaretIndex = query.Length; };
+            list.Children.Add(button);
+        }
+        return new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    /// <summary>On-screen keyboard for the gamepad.</summary>
+    StackPanel ScreenKeyboard(TextBox box)
+    {
+        const string russian = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя", english = "abcdefghijklmnopqrstuvwxyz";
+        var letters = new WrapPanel();
+        var isRussian = true;
+        void Type(string text)
+        {
+            box.AppendText(text);
+            box.CaretIndex = box.Text.Length;
+        }
+        Button Key(string title, double width, Action press)
+        {
+            var key = new Button { Content = title, Width = width, Height = 50, Padding = new(0), Margin = new(0, 0, 6, 6), FontSize = 20 };
+            key.Click += (_, _) => press();
+            return key;
+        }
+        void Fill()
+        {
+            letters.Children.Clear();
+            foreach (var c in (isRussian ? russian : english) + "0123456789") letters.Children.Add(Key(c.ToString(), 48, () => Type(c.ToString())));
+        }
+        Fill();
+        Button language = null!;
+        language = Key("ABC", 102, () =>
+        {
+            isRussian = !isRussian;
+            language.Content = isRussian ? "ABC" : "АБВ";
+            Fill();
+        });
+        var bottom = new WrapPanel
+        {
+            Children = { language, Key("Пробел", 156, () => Type(" ")), Key("Стереть", 156, EraseSearch) },
+        };
+        return new() { Margin = new(0, 16, 0, 0), Children = { letters, bottom } };
+    }
+
+    void EraseSearch()
+    {
+        if (searchBox is not { Text.Length: > 0 } box) return;
+        box.Text = box.Text[..^1];
+        box.CaretIndex = box.Text.Length;
+    }
+
+    // ---- film or serial ----
+
+    Page ItemPage(int id)
+    {
+        var body = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = Message("Загружаю…") };
+        var page = new Page(body);
+        Run(async () =>
+        {
+            try
+            {
+                FillItem(page, body, await api.GetItem(id, page.Closed.Token));
+            }
+            catch (ApiException e)
+            {
+                var retry = new Button { Content = "Повторить", HorizontalAlignment = HorizontalAlignment.Left };
+                retry.Click += (_, _) => { if (IsOpen(page)) Replace(ItemPage(id)); };
+                body.Content = new StackPanel { Margin = new(32), Children = { Message(e.Message), retry } };
+            }
+            FocusPage();
+        });
+        return page;
+    }
+
+    void FillItem(Page page, ScrollViewer body, Item item)
+    {
+        var poster = new ContentControl
+        {
+            Width = 300, Height = 440, Margin = new(0, 0, 36, 0), VerticalAlignment = VerticalAlignment.Top, Focusable = false,
+            Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(
+                """
+                <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="ContentControl">
+                  <Border CornerRadius="14" Background="{TemplateBinding Background}"/>
+                </ControlTemplate>
+                """),
+        };
+        LoadPoster(item.Poster, 300, poster, page.Closed.Token);
+
+        var details = new StackPanel { MaxWidth = 900, HorizontalAlignment = HorizontalAlignment.Left };
+        details.Children.Add(Header(item.Title));
+        details.Children.Add(new TextBlock { Text = item.Info, Foreground = Brush("Muted"), Margin = new(0, 0, 0, 20) });
+        if (item.Next is { } next)
+        {
+            var actions = new WrapPanel();
+            var resume = next.Resume > 0;
+            var label = item.Videos.Count > 1 ? $"{(resume ? "Продолжить" : "Смотреть")} {EpisodeName(next)}" : resume ? "Продолжить" : "Смотреть";
+            var play = new Button { Content = resume ? $"{label} с {Clock(next.Resume)}" : label, Tag = "on", FontSize = 22, Padding = new(28, 12, 28, 12) };
+            play.Click += (_, _) => Run(() => Watch(item, next, next.Resume));
+            actions.Children.Add(play);
+            if (resume)
+            {
+                var restart = new Button { Content = "С начала", FontSize = 22, Padding = new(28, 12, 28, 12) };
+                restart.Click += (_, _) => Run(() => Watch(item, next, 0));
+                actions.Children.Add(restart);
+            }
+            details.Children.Add(actions);
+        }
+        else
+        {
+            details.Children.Add(Message("Видео ещё не загружено."));
+        }
+        details.Children.Add(new TextBlock { Text = item.Plot, LineHeight = 27, Margin = new(0, 14, 0, 24) });
+        if (item.Videos.Count > 1) AddEpisodes(details, item);
+
+        var layout = new DockPanel { Margin = new(32, 32, 32, 24) };
+        DockPanel.SetDock(poster, Dock.Left);
+        layout.Children.Add(poster);
+        layout.Children.Add(details);
+        body.Content = layout;
+    }
+
+    void AddEpisodes(StackPanel details, Item item)
+    {
+        var seasons = new WrapPanel();
+        var episodes = new StackPanel { Margin = new(0, 8, 0, 0) };
+        foreach (var season in item.Videos.GroupBy(v => v.Season))
+        {
+            var button = new Button { Content = $"Сезон {season.Key}" };
+            button.Click += (_, _) =>
+            {
+                Choose(seasons, button);
+                episodes.Children.Clear();
+                foreach (var video in season) episodes.Children.Add(EpisodeButton(item, video));
+            };
+            seasons.Children.Add(button);
+            if (season.Key == item.Next?.Season) Click(button);
+        }
+        if (item.IsSerial) details.Children.Add(seasons);
+        details.Children.Add(episodes);
+    }
+
+    Button EpisodeButton(Item item, Video video)
+    {
+        var state = video.Status == 1 ? "✓ просмотрено" : video.Resume > 0 ? $"{Clock(video.Resume)} из {Clock(video.Duration)}" : Clock(video.Duration);
+        var title = new TextBlock { Text = $"{video.Number}.  {(video.Title == "" ? "Серия " + video.Number : video.Title)}", TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+        var right = new TextBlock { Text = state, Margin = new(24, 0, 0, 0), Opacity = 0.7 };
+        DockPanel.SetDock(right, Dock.Right);
+        var button = new Button
+        {
+            Content = new DockPanel { Children = { right, title } }, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new(0, 0, 0, 6),
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, $"{title.Text}, {state}");
+        button.Click += (_, _) => Run(() => Watch(item, video, video.Resume));
+        return button;
+    }
+
+    static string EpisodeName(Video v) => v.Season > 0 ? $"S{v.Season:00}E{v.Number:00}" : $"часть {v.Number}";
+
+    static string Clock(int seconds) => TimeSpan.FromSeconds(seconds) is { TotalHours: >= 1 } t ? $"{(int)t.TotalHours}:{t:mm\\:ss}" : $"{TimeSpan.FromSeconds(seconds):m\\:ss}";
+
+    // ---- settings ----
+
+    Page SettingsPage()
+    {
+        var body = new StackPanel { Margin = new(32, 32, 32, 24), MaxWidth = 900, HorizontalAlignment = HorizontalAlignment.Left };
+        body.Children.Add(Header("Настройки"));
+        Choice("Максимальное качество", [("Лучшее", 0), ("1080p", 1920), ("720p", 1280), ("480p", 854)], state.MaxWidth, v => state.MaxWidth = v);
+        Choice("Одновременных запросов", [("1", 1), ("2", 2), ("4", 4), ("8", 8)], state.Requests, v => api.Gate.Max = state.Requests = v);
+        Choice("Окно", [("Обычное", false), ("На весь экран", true)], state.Fullscreen, SetFullscreen);
+        body.Children.Add(Message("HDR идёт на экран напрямую, если в Windows включён режим HDR (Win + Alt + B)."));
+        var logout = new Button { Content = "Выйти из аккаунта", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 24, 0, 0) };
+        logout.Click += (_, _) => { api.Logout(); ShowActivation(); };
+        body.Children.Add(logout);
+        var exit = new Button { Content = "Закрыть WinPub", HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 10, 0, 0) };
+        exit.Click += (_, _) => Close();
+        body.Children.Add(exit);
+        return new(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+
+        void Choice<T>(string title, (string Title, T Value)[] options, T current, Action<T> set)
+        {
+            var row = new WrapPanel { Margin = new(0, 0, 0, 14) };
+            foreach (var (name, value) in options)
+            {
+                var button = new Button { Content = name, Tag = Equals(value, current) ? "on" : null };
+                button.Click += (_, _) => { set(value); state.Save(); Choose(row, button); };
+                row.Children.Add(button);
+            }
+            body.Children.Add(new TextBlock { Text = title, Margin = new(0, 0, 0, 8) });
+            body.Children.Add(row);
+        }
+    }
+
+    // ---- small parts ----
+
+    static void Choose(Panel group, Button chosen)
+    {
+        foreach (Button b in group.Children) b.Tag = b == chosen ? "on" : null;
+    }
+
+    static TextBlock Header(string text) => new() { Text = text, FontSize = 36, FontWeight = FontWeights.SemiBold, Margin = new(0, 0, 0, 12) };
+
+    TextBlock Message(string text) => new() { Text = text, Foreground = Brush("Muted"), Margin = new(0, 0, 0, 16) };
+}
