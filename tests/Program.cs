@@ -133,6 +133,9 @@ var tests = new (string Name, Func<Task> Body)[]
         Equal("generate=yes", Scripted("AMD Radeon RX 7800 XT"));
         Equal("upscale=intel", Scripted("Intel(R) Arc(TM) A770"));
         Equal("", Scripted("Parallels Display Adapter (WDDM)"));
+        Equal(true, Picture.Options(state, Gpu.Other).Contains("--deband-threshold=100"));
+        state.SmoothSquares = false;
+        Equal(false, Picture.Options(state, Gpu.Other).Contains("--deband-threshold=100"));
         return Task.CompletedTask;
     }),
     ("activation waits for the code, then saves tokens", async () =>

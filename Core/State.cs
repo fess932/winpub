@@ -18,6 +18,7 @@ public class State
 
     /// <summary>Better scaling, no halos around edges, no steps in dark gradients. Costs some work for the video card.</summary>
     public bool BetterPicture { get; set; } = true;
+    public bool SmoothSquares { get; set; } = true;
 
     /// <summary>Decodes on the processor: slower, but free of the video driver's bugs.</summary>
     public bool SoftwareDecoding { get; set; }

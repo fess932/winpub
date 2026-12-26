@@ -524,7 +524,7 @@ if upscale or generate then
         if upscale then
             local width, height = mp.get_property_number('display-width'), mp.get_property_number('display-height')
             local scale = width and height and math.min(width / video.w, height / video.h) or 1
-            if scale > 1.05 and video.w <= 1920 then
+            if scale > 1.05 and video.w <= 2560 then
                 mp.commandv('vf', 'add', string.format('@upscale:d3d11vpp=scaling-mode=%s:scale=%.4f', upscale, scale))
             end
         end

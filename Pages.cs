@@ -566,6 +566,7 @@ public partial class MainWindow
         body.Children.Add(Header("Настройки"));
         Choice("Максимальное качество", [("Лучшее", 0), ("1080p", 1920), ("720p", 1280), ("480p", 854)], state.MaxWidth, v => state.MaxWidth = v);
         Choice("Картинка", [("Улучшенная", true), ("Обычная", false)], state.BetterPicture, v => state.BetterPicture = v);
+        Choice("Квадраты в тёмных сценах", [("Сглаживать", true), ("Не трогать", false)], state.SmoothSquares, v => state.SmoothSquares = v);
         Choice("Полный экран в фильме", [("Монопольный", true), ("Окном", false)], state.ExclusiveScreen, v => state.ExclusiveScreen = v);
         var card = Picture.GpuName();
         var gpu = Picture.Parse(card);
